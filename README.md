@@ -1,0 +1,468 @@
+# pqsweep
+
+**Find out which of your TLS endpoints are ready for post-quantum key exchange, and what to do about the ones that aren't.**
+
+`pqsweep` is a command-line scanner for cyber defenders. Point it at hosts, subnets or a domain. For each TLS endpoint it reports the TLS versions accepted, the post-quantum (PQ) key-exchange groups supported, and whether a browser-like client actually gets one, with a one-word verdict and a next action.
+
+> [!WARNING]
+> **Only scan systems you are authorised to assess.** `pqsweep` makes real TLS connections to every endpoint it probes. Given a domain, it also finds subdomains from public sources, and some of them may belong to other organisations: hosting providers, CDNs, SaaS. Use `--scope` to keep probing inside address ranges you own. See [Scope and authorisation](#scope-and-authorisation).
+
+![pqsweep scanning demo servers on 127.0.0.1: results scroll up above a progress bar, then a sorted, colour-coded table of GOOD, RECONFIGURE, UPGRADE and NOT_ASSESSED verdicts](docs/img/demo.gif)
+
+<sub>Recorded against the [loopback demo servers](demo/README.md) on 127.0.0.1.</sub>
+
+A scan of real names looks like this:
+
+```text
+HOST                  RESULT
+www.example.com       GOOD         PQ preferred (X25519MLKEM768); classical also accepted
+api.example.com:8443  RECONFIGURE  PQ supported (SecP256r1MLKEM768) but browser-like clients get X25519 — enable or prefer X25519MLKEM768
+legacy.example.com    UPGRADE      Max TLS 1.2, so PQ is impossible — upgrade to a TLS 1.3 stack with PQ support · TLS 1.0/1.1 enabled
+203.0.113.25          UPGRADE      TLS 1.3 without PQ groups — enable X25519MLKEM768, or upgrade if it isn't supported
+old.example.com       NOT_ASSESSED timeout: no TCP connection
+
+Summary: 1 GOOD · 1 RECONFIGURE · 2 UPGRADE · 1 NOT_ASSESSED (1 timeout)   (5 endpoints, 41 s)
+pqsweep assesses TLS key exchange only; certificates and signatures, data at rest and other protocols are not assessed.
+```
+
+**Why now:** traffic recorded today can be decrypted once a large quantum computer exists ("harvest now, decrypt later"). A TLS 1.3 connection that negotiates PQ key exchange isn't exposed to that, and current browsers already offer it. `pqsweep` tells you which endpoints negotiate it. It says nothing about certificates, stored data or other protocols: see [What a result does and doesn't tell you](#what-a-result-does-and-doesnt-tell-you).
+
+**Jump to:** [Verdicts](#verdicts) · [What a result tells you](#what-a-result-does-and-doesnt-tell-you) · [Quick start](#quick-start) · [Install](#install) · [Targets](#targets) · [Scope](#scope-and-authorisation) · [Output](#output) · [CSV](#csv) · [JSON Lines](#json-lines) · [Flags](#flags) · [Exit status](#exit-status) · [How it works](#how-it-works) · [Large sweeps](#performance-and-large-sweeps) · [Limitations](#known-limitations)
+
+## Verdicts
+
+| Verdict | What it means | What to do |
+|---|---|---|
+| `GOOD` (green) | A browser-like client negotiates a hybrid PQ key-exchange group (`X25519MLKEM768`) with this endpoint, or the endpoint accepts only PQ key exchange. | Nothing for key exchange. `GOOD` says no more than that. |
+| `RECONFIGURE` (amber) | The endpoint supports PQ, but a browser-like client gets a classical group, can't connect, or its handshake was inconclusive (the reason says which). | Enable or prefer `X25519MLKEM768` in the TLS configuration. |
+| `UPGRADE` (red) | No PQ key exchange: TLS 1.3 without PQ groups, TLS 1.2 or older, or something on the path drops the larger PQ handshake. | Upgrade the TLS software, or fix the middlebox. For TLS 1.3 without PQ groups, try enabling `X25519MLKEM768` first. |
+| `NOT_ASSESSED` (dim) | Not established: unreachable, not TLS, handshake failed, out of scope, DNS failure, or the PQ probes didn't complete. It is not a pass. | Read the reason. |
+
+One name, three places: the **verdict** is the word in the table's RESULT column (the reason follows it), the `tier` column of the CSV and the `assessment.tier` field of the JSON Lines. `tier_rank` is the same thing as a number for sorting: 1, 2, 3, and 9 for `NOT_ASSESSED`. `--fail-on` also accepts the colour names: `amber` for RECONFIGURE or worse, `red` for UPGRADE.
+
+The verdict word is always printed, so the meaning never depends on colour alone. Accepting TLS 1.0 or 1.1 doesn't change the verdict, but it adds `· TLS 1.0/1.1 enabled` to the reason.
+
+The CSV and JSON Lines also record the factual classification behind each verdict:
+
+| Classification | Verdict | Meaning |
+|---|---|---|
+| `PQ_ONLY` | GOOD | Accepts only PQ key exchange |
+| `PQ_PREFERRED` | GOOD | Prefers PQ, still accepts classical |
+| `PQ_AVAILABLE` | RECONFIGURE | Supports PQ, but browser-like clients don't get it |
+| `TLS13_NO_PQ` | UPGRADE | TLS 1.3 without PQ groups |
+| `NO_TLS13` | UPGRADE | TLS 1.2 or older, so PQ is impossible |
+
+`classification` is empty for `NOT_ASSESSED`, and for an `UPGRADE` where the facts support none: TLS 1.3 support couldn't be confirmed, or the path drops the PQ handshake and no PQ group could be confirmed through it. A path that drops the PQ handshake is always `UPGRADE`, whatever the classification, and the reason then gives both: for example `Max TLS 1.2, so PQ is impossible — … · fails when offered a PQ key share (large ClientHello dropped) — check middleboxes and load balancers on the path`. Filter on `tier`, not `classification`, to find everything that needs work.
+
+## What a result does and doesn't tell you
+
+- **Key exchange only.** A verdict is about the TLS key exchange an endpoint negotiates. Certificates and signatures, data at rest and other protocols are not assessed. `GOOD` means a browser-like client negotiated a hybrid PQ key-exchange group in this handshake, or the endpoint accepts only PQ key exchange. A client that doesn't offer a PQ group still gets classical key exchange from a `PQ_PREFERRED` endpoint.
+- **The endpoint assessed is whatever terminates TLS at that address.** That may be a CDN edge, a load balancer or a TLS-inspecting proxy, and it may differ from the origin server. Behind a CDN, the verdict describes the connection from clients to the edge; the connection from the edge to the origin isn't seen. On a network that inspects TLS, every endpoint can report the inspecting device's key exchange. If a whole sweep comes back with one identical verdict, check from another network.
+- **`inconclusive` and `NOT_ASSESSED` mean not established.** They don't mean "no", and they don't mean the endpoint is fine. A probe is `inconclusive` when it timed out or its connection was closed without a TLS alert. An endpoint is `NOT_ASSESSED` when it couldn't be reached, didn't speak TLS, was out of scope, or its PQ probes didn't complete. `--fail-on` is never met by either.
+- **How far the results have been checked.** `pqsweep` has been compared with an independent tool (`testssl.sh`) on only 2 endpoints: one `GOOD` endpoint, where the TLS versions and groups agreed, and one where neither tool could complete a TLS handshake. Every `no`, and every RECONFIGURE and UPGRADE path, has been exercised only against test servers built on Go's own TLS stack and on zcrypto. How other TLS stacks answer an offer they don't support hasn't been checked, so results against them are less well validated. Confirm a surprising verdict with a second tool.
+- **Old equipment may be misreported.** A server that accepts only finite-field DHE cipher suites shows as `NOT_ASSESSED`, `handshake failed`, where `UPGRADE` would be right. See [Known limitations](#known-limitations).
+
+## Quick start
+
+```sh
+go install github.com/caelyx/pqsweep/cmd/pqsweep@latest   # needs Go 1.27.4 or later
+
+pqsweep www.example.com                       # one host, readable table
+pqsweep 203.0.113.0/24 -p 443,8443            # a subnet on two ports
+pqsweep -f targets.txt --csv results.csv      # targets from a file, plus a spreadsheet
+```
+
+Before you scan a whole domain, two things to know:
+- **A bare domain is enumerated** with [subfinder](https://github.com/projectdiscovery/subfinder). `pqsweep example.com` needs `--scope FILE` or `--include-out-of-scope` first; see [Scope and authorisation](#scope-and-authorisation). To probe just that one name, use `host:example.com` or `--no-enum`.
+- **Names are probed on their first IPv4 address.** `--all-ips` probes every address, and `--ipv6` adds AAAA records.
+
+More examples:
+
+```sh
+pqsweep example.com --scope ours.txt              # enumerate subdomains, probe only our ranges
+pqsweep example.com --scope ours.txt | jq .       # JSON Lines when piped
+pqsweep -f edge.txt --fail-on red                 # exit status 2 if anything is UPGRADE (for CI)
+pqsweep -f big.txt --quick --prescan naabu        # same verdicts, far fewer handshakes
+```
+
+To try it without touching anyone's systems, [`demo/`](demo/README.md) starts TLS servers on `127.0.0.1` for it to scan. That's how the recording above was made.
+
+## Install
+
+Use `go install` as in [Quick start](#quick-start), or download a static binary for macOS or Linux (amd64 or arm64) from the [releases page](https://github.com/caelyx/pqsweep/releases).
+
+**Supported platforms:** macOS and Linux, on amd64 and arm64. Windows isn't supported: there is no Windows release and the source doesn't build there (the build stops with a message saying so). On Windows, run the Linux build under WSL.
+
+Some optional features use external tools, which must be on your `PATH`. If one is needed and missing, `pqsweep` says so before it starts and exits 1.
+
+| Feature | Tool |
+|---|---|
+| Subdomain enumeration of domain targets | [subfinder](https://github.com/projectdiscovery/subfinder) |
+| `--active` wordlist brute-forcing | [dnsx](https://github.com/projectdiscovery/dnsx) |
+| `--prescan naabu` port prescan | [naabu](https://github.com/projectdiscovery/naabu) |
+
+Scanning IP addresses, ranges and host names needs no external tools.
+
+## Targets
+
+| Form | Example | What happens |
+|---|---|---|
+| IP address | `203.0.113.10`, `2001:db8::1` | Probed directly, without SNI |
+| CIDR | `203.0.113.0/24` | Every address is probed |
+| Range | `10.0.0.1-10.0.0.50` | Every address is probed |
+| Host name | `www.example.com` | Resolved and probed with SNI; not enumerated |
+| Domain | `example.com` | Subdomains are enumerated, and the domain itself is probed too |
+| Any of these with a port | `www.example.com:8443`, `[2001:db8::1]:443` | That port replaces `--ports` for this target |
+
+A name is a **domain** when it equals its registrable domain under a public (ICANN) suffix, such as `example.com` or `example.com.au`. Every other name is a single host. That includes internal names such as `nas.lan`, `host.local` and `printer.home.arpa`, which are never sent to public sources. Override the choice with a `domain:` or `host:` prefix, or turn enumeration off with `--no-enum`.
+
+Targets come from the command line, from `-f FILE`, or from standard input with `-f -`. In files, blank lines and `#` comments are ignored. `pqsweep` refuses more than 65,536 endpoints (addresses × ports) unless you raise `--max-hosts` or pass `--force`. Names count too: one address each before they are resolved, and again once enumeration and DNS have shown what would really be probed.
+
+## Scope and authorisation
+
+`--scope FILE` lists your address ranges: one IP address, CIDR or range per line, with `#` comments.
+- **What you type is always probed:** addresses, ranges and host names on the command line or in `-f`.
+- **Names found by enumeration** are probed only if they resolve inside your scope: the `--scope` ranges, plus any addresses and ranges you gave as targets. Otherwise they're listed as `skipped_out_of_scope`, without being contacted.
+- **`--include-out-of-scope`** probes them anyway. Use it only when you're authorised for everything the domain might point at. Even then, a found name that points at a loopback, private, link-local, CGNAT or other special-purpose address (reserved, documentation and benchmarking ranges, and NAT64 or 6to4 forms of any of these) is skipped unless `--scope` covers that address: such an address would lead to your own machine or network, not to the name's owner.
+
+`pqsweep` refuses to enumerate a domain until you give either `--scope` or `--include-out-of-scope`. It prints a reminder whenever enumeration runs.
+
+## Output
+
+By default you get a colour table on a terminal and JSON Lines when the output is piped. Choose with `--format table|jsonl|csv`. `--jsonl FILE` (or `-o`) and `--csv FILE` write extra copies, and can be combined. Each needs its own file: two outputs on one file is a usage error. Progress and messages go to standard error, so standard output carries only results.
+
+### Live view
+
+While it runs on a terminal, `pqsweep` shows:
+- **a progress bar** on the bottom line: percentage done, elapsed time and a rough estimate of the time left;
+- **running totals** above it;
+- **the latest GOOD, RECONFIGURE and UPGRADE results** above those, scrolling up from the bottom.
+
+Before probing, a spinner says what it's doing: enumerating, resolving or prescanning. When the scan ends, the view is cleared and the sorted table is printed.
+
+It's written only to standard error on a terminal. It's off with `--no-progress`, `-q` or `TERM=dumb`, and when JSON Lines or CSV stream to the same terminal.
+
+### Table
+
+- Two columns, HOST and RESULT, sorted best first. RESULT is the verdict, then the reason. `--sort worst` puts UPGRADE first.
+- Colour follows `--colour auto|always|never` (`--color` works too) and respects `NO_COLOR` and `TERM=dumb`.
+- On a terminal the table fits the window: a reason too long for it ends in `…`, and a note says so. The CSV and JSON Lines always have the full text, and so does the table when it is piped or redirected.
+- Piped output gets JSON Lines, so to page the table use `pqsweep … --format table --colour always | less -R`.
+- When a domain is enumerated, endpoints found by enumeration that couldn't be assessed (NXDOMAIN, out of scope, closed and so on) are left out of the table. They're still counted in the summary and listed in the CSV and JSON Lines. `--show-unassessed` shows them in the table too.
+- After `--quick`, the summary says so.
+
+### CSV
+
+The CSV is made for spreadsheets:
+- It is UTF-8 with a byte-order mark, so Excel reads it correctly.
+- Rows are pre-sorted. The first column, `tier_rank`, is numeric: 1 good, 2 reconfigure, 3 upgrade, 9 not assessed. Sort by column A to restore the order.
+- To filter, turn on AutoFilter (Excel: Data → Filter; Numbers: Organise → Filter) and filter the `tier` column, which holds the verdict.
+- `max_version` is written as `TLS 1.2`, so spreadsheets don't turn `1.0` into a number.
+- Cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return are prefixed with `'`, because host names from public sources are untrusted.
+
+The columns, in order:
+
+```text
+tier_rank, tier, host, port, ip, reason, error, sni, classification, default_group,
+max_version, legacy_tls, tls13, tls12, tls11, tls10,
+X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM512, MLKEM768, MLKEM1024,
+classical_accepted, large_clienthello_intolerance, mtls_required,
+status, scope, source, cname_chain, scanned_at
+```
+
+Yes/no columns hold `yes`, `no`, `not_tested` or `inconclusive`. Fields `--quick` skipped are `not_tested`.
+
+What the columns mean (the JSON Lines fields of the same names mean the same):
+
+| Column | Meaning |
+|---|---|
+| `tier_rank` | The verdict as a number, for sorting: 1 GOOD, 2 RECONFIGURE, 3 UPGRADE, 9 NOT_ASSESSED |
+| `tier` | The verdict: `GOOD`, `RECONFIGURE`, `UPGRADE` or `NOT_ASSESSED` |
+| `host`, `port`, `ip` | The endpoint: the name if there is one (otherwise the address), the port, and the address probed |
+| `reason` | Why it has that verdict, ending with the next action for RECONFIGURE and UPGRADE |
+| `error` | The failure, when the endpoint couldn't be assessed; or the probes that were inconclusive, and why |
+| `sni` | The server name sent in the handshake; empty for address targets |
+| `classification` | The fact behind the verdict (see [Verdicts](#verdicts)); empty when none applies |
+| `default_group` | The key-exchange group a browser-like client negotiated |
+| `max_version` | The highest TLS version accepted |
+| `legacy_tls` | Whether TLS 1.0 or 1.1 is accepted |
+| `tls13`, `tls12`, `tls11`, `tls10` | Whether each TLS version is accepted |
+| `X25519MLKEM768` … `MLKEM1024` | Whether each PQ key-exchange group is supported |
+| `classical_accepted` | Whether a handshake without any PQ group is accepted |
+| `large_clienthello_intolerance` | Whether the path drops the larger handshake that PQ key exchange needs |
+| `mtls_required` | Whether the server requires a client certificate |
+| `status` | How probing ended: `ok`, or why not (`closed`, `timeout`, `no_tls`, `handshake_failed`, `nxdomain`, `dns_error`, `skipped_out_of_scope`, `error`) |
+| `scope` | `in` (inside `--scope` or an address target), `asserted` (a name you typed), `out`, or `unknown` (a found name that didn't resolve) |
+| `source` | Where the endpoint came from: `input` (you), `subfinder` or `dnsx` (enumeration) |
+| `cname_chain` | The canonical name the host name resolved through, if any |
+| `scanned_at` | When the endpoint was probed |
+
+### JSON Lines
+
+One complete record per endpoint, streamed as results arrive:
+- `"schema": "pqsweep/1"` identifies the format.
+- `assessment.tier` is the verdict, and `assessment.reason` the text the table shows after it.
+- Every yes/no field is `yes`, `no`, `not_tested` or `inconclusive`, never a bare boolean, so "didn't test" can't be misread as "no".
+- A probe that timed out, or whose connection was closed with no TLS alert, is `inconclusive`, never `no`: something on the path may have closed it. `error` then names those probes and the cause, even when `status` is `ok`.
+
+The fields, in the order they are written. Every record has every key; a value that doesn't apply is `null`, or an empty list or object.
+
+| Field | Meaning |
+|---|---|
+| `schema` | The format of the record, `pqsweep/1`. It changes whenever a field is added, removed or changes meaning |
+| `inputs` | The targets you gave that led to this endpoint. Several targets that reach the same address, port and SNI give one record |
+| `source` | Where the endpoint came from: `input` (you), `subfinder` or `dnsx` (enumeration) |
+| `fqdn` | The host name; `null` for an address target |
+| `sni` | The server name sent in the handshake; `null` when none was sent |
+| `ip` | The address probed; empty when the name didn't resolve |
+| `port` | The port probed |
+| `cname_chain` | The canonical name the host name resolved through, if any |
+| `scope` | `in` (inside `--scope` or an address target), `asserted` (a name you typed), `out`, or `unknown` (a found name that didn't resolve) |
+| `status` | How probing ended: `ok`, or why not (`closed`, `timeout`, `no_tls`, `handshake_failed`, `nxdomain`, `dns_error`, `skipped_out_of_scope`, `error`) |
+| `error` | The failure, when `status` isn't `ok`. With `ok` it is `null`, or names the probes that were inconclusive, and why |
+| `tls` | TLS version support |
+| `tls.max_version` | The highest TLS version accepted, such as `1.3`; `null` if none was |
+| `tls.versions` | Whether each of `1.3`, `1.2`, `1.1`, `1.0` and `ssl3` is accepted. `ssl3` is always `not_tested` |
+| `tls.confirmed_by` | For each version that is `yes`, the TLS library that completed the handshake: `crypto/tls` (Go's own) or `zcrypto` |
+| `pq` | Key-exchange group support |
+| `pq.default_group` | The key-exchange group a browser-like client negotiated; `null` if the handshake didn't complete |
+| `pq.groups` | Whether each PQ key-exchange group is supported, by name |
+| `pq.confirmed_by` | For each group that is `yes`, the TLS library that negotiated it |
+| `pq.classical_accepted` | Whether a handshake without any PQ group is accepted |
+| `flags` | Observations that qualify the verdict |
+| `flags.large_clienthello_intolerance` | Whether the path drops the larger handshake that PQ key exchange needs |
+| `flags.mtls_required` | Whether the server requires a client certificate |
+| `flags.legacy_tls` | Whether TLS 1.0 or 1.1 is accepted |
+| `cert` | The server's own certificate, recorded but not assessed; `null` if none was seen |
+| `cert.subject_cn` | Its subject common name |
+| `cert.sans` | Its subject alternative names. At most 100 are listed; a last entry then says how many more there were |
+| `cert.not_after` | When it expires |
+| `cert.public_key_alg` | Its public key algorithm, such as `ECDSA-P256` |
+| `cert.signature_alg` | The algorithm it was signed with, such as `ECDSA-SHA256` |
+| `assessment` | The verdict (see [Verdicts](#verdicts)) |
+| `assessment.classification` | The fact behind the verdict; `null` when none applies |
+| `assessment.tier` | The verdict: `GOOD`, `RECONFIGURE`, `UPGRADE` or `NOT_ASSESSED` |
+| `assessment.tier_rank` | The verdict as a number, for sorting: 1, 2, 3 or 9 |
+| `assessment.reason` | Why it has that verdict, ending with the next action for RECONFIGURE and UPGRADE |
+| `probes` | How many TCP connections were made to the endpoint |
+| `duration_ms` | How long the endpoint took, in milliseconds, including time spent waiting for its turn |
+| `scanned_at` | When the endpoint was probed |
+| `tool` | The `pqsweep` build that wrote the record |
+| `tool.version` | Its version |
+| `tool.go` | The Go version it was built with |
+
+`error`, `fqdn`, `sni`, `cname_chain`, `cert.subject_cn` and `cert.sans` can carry text from a server, from DNS or from an external tool. Control characters, invisible and bidirectional Unicode characters and invalid UTF-8 in them are written as visible escapes such as `\x1b` and `\u{202E}`, never raw, in every output.
+
+<details>
+<summary>Example record (from the loopback demo, run with <code>-delay 0</code>)</summary>
+
+```json
+{
+  "schema": "pqsweep/1",
+  "inputs": ["127.0.0.1:62938"],
+  "source": "input",
+  "fqdn": null,
+  "sni": null,
+  "ip": "127.0.0.1",
+  "port": 62938,
+  "cname_chain": [],
+  "scope": "in",
+  "status": "ok",
+  "error": null,
+  "tls": {
+    "max_version": "1.3",
+    "versions": {"1.0": "no", "1.1": "no", "1.2": "yes", "1.3": "yes", "ssl3": "not_tested"},
+    "confirmed_by": {"1.2": "crypto/tls", "1.3": "crypto/tls"}
+  },
+  "pq": {
+    "default_group": "X25519MLKEM768",
+    "groups": {
+      "MLKEM1024": "no", "MLKEM512": "no", "MLKEM768": "no",
+      "SecP256r1MLKEM768": "yes", "SecP384r1MLKEM1024": "yes", "X25519MLKEM768": "yes"
+    },
+    "confirmed_by": {
+      "SecP256r1MLKEM768": "crypto/tls", "SecP384r1MLKEM1024": "crypto/tls", "X25519MLKEM768": "crypto/tls"
+    },
+    "classical_accepted": "yes"
+  },
+  "flags": {"large_clienthello_intolerance": "no", "mtls_required": "no", "legacy_tls": "no"},
+  "cert": {
+    "subject_cn": "demo.test",
+    "sans": ["demo.test"],
+    "not_after": "2026-12-06T13:31:41Z",
+    "public_key_alg": "ECDSA-P256",
+    "signature_alg": "ECDSA-SHA256"
+  },
+  "assessment": {
+    "classification": "PQ_PREFERRED",
+    "tier": "GOOD",
+    "tier_rank": 1,
+    "reason": "PQ preferred (X25519MLKEM768); classical also accepted"
+  },
+  "probes": 9,
+  "duration_ms": 85,
+  "scanned_at": "2026-12-06T00:31:43.470944+11:00",
+  "tool": {"version": "v0.1.2", "go": "go1.27.4"}
+}
+```
+
+</details>
+
+Some `jq` recipes:
+
+```sh
+# every endpoint that needs an upgrade, as host:port
+pqsweep -f targets.txt | jq -r 'select(.assessment.tier == "UPGRADE") | "\(.fqdn // .ip):\(.port)"'
+
+# count endpoints by verdict
+pqsweep -f targets.txt | jq -r '.assessment.tier' | sort | uniq -c
+
+# endpoints that still accept TLS 1.0 or 1.1
+pqsweep -f targets.txt | jq -r 'select(.flags.legacy_tls == "yes") | "\(.fqdn // .ip):\(.port)"'
+```
+
+## Flags
+
+`pqsweep --help` prints the same list.
+
+**Targets and discovery**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-f`, `--file FILE` | | Read targets from FILE (`-` for standard input) |
+| `-p`, `--ports LIST` | `443` | Ports to probe, such as `443,8443,9000-9010` |
+| `--scope FILE` | | In-scope IP addresses, CIDRs and ranges |
+| `--include-out-of-scope` | | Also probe enumerated names outside `--scope` (except at loopback, private and other special-purpose addresses) |
+| `--no-enum` | | Never enumerate subdomains of domain targets |
+| `--active` | | Also brute-force subdomains with dnsx (needs `--wordlist`) |
+| `--wordlist FILE` | | Wordlist for `--active` |
+| `--resolvers FILE` | system | DNS resolvers to use instead of the system's, for pqsweep's own lookups and for dnsx |
+| `--ipv6` | | Also resolve and probe IPv6 (AAAA) addresses of names |
+| `--all-ips` | | Probe every resolved address, not just the first of each family |
+| `--max-hosts N` | `65536` | Refuse to probe more than N endpoints (addresses × ports, names included) |
+| `--force` | | Lift `--max-hosts` and allow IPv6 prefixes wider than /112 |
+| `--strict` | | Stop on any invalid target |
+
+**Speed and politeness**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-c`, `--concurrency N` | `100` | Endpoints probed at once |
+| `--per-host N` | `2` | Connections at once to one IP address |
+| `--parallel-probes N` | `1` | Probes at once for one endpoint. 1 is safest: some devices reset a second connection, which leaves that probe `inconclusive` |
+| `--rate N` | `200` | New connections per second; also the rate given to naabu and dnsx (0: no limit, and those tools use their own defaults) |
+| `--connect-timeout DUR` | `2s` | Give up on a TCP connection |
+| `--timeout DUR` | `5s` | Give up on a TLS handshake |
+| `--quick` | | Same verdict, fewer handshakes. TLS 1.0/1.1 and spare key-exchange groups are reported `not_tested` |
+| `--prescan SCANNER` | | Find open ports first with an external scanner (`naabu`) |
+
+**Output**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--format MODE` | `auto` | Standard output: `auto` (a table on a terminal, JSON Lines when piped), `table`, `jsonl` or `csv` |
+| `-o`, `--jsonl FILE` | | Also write JSON Lines to FILE |
+| `--csv FILE` | | Also write CSV to FILE |
+| `--sort ORDER` | `best` | Table and CSV order: `best` or `worst` first |
+| `--show-unassessed` | | When enumerating, also show endpoints that couldn't be assessed in the table |
+| `--colour MODE` | `auto` | `auto`, `always` or `never`; `NO_COLOR` is respected. `--color` works too |
+| `--fail-on CONDITIONS` | | Exit 2 if any endpoint meets one of these, comma-separated: `amber` or `reconfigure` (RECONFIGURE or worse), `red` or `upgrade` (UPGRADE), `legacy` (TLS 1.0/1.1 enabled). A condition is never met by an endpoint that couldn't be assessed, or by an inconclusive check |
+| `--no-progress` | | Don't show the progress bar and running results |
+| `-q`, `--quiet` | | Only report errors on standard error |
+| `-v`, `--verbose` | | Explain each endpoint that couldn't be assessed (not with `-q`) |
+| `--version` | | Print the version and exit |
+
+## Exit status
+
+| Code | Meaning |
+|---|---|
+| 0 | The scan completed |
+| 1 | Usage or configuration error, including a missing subfinder, dnsx or naabu |
+| 2 | A `--fail-on` condition was met |
+| 3 | Interrupted, an output failed, or a fatal error. Partial results are still written. Takes precedence over 2. |
+| 4 | No endpoint could be assessed (all NOT_ASSESSED) |
+| 130 | Stopped at once by a second Ctrl-C (the shell's status for a process killed by SIGINT). The table and the CSV are not written; JSON Lines already written are kept. |
+
+`--fail-on` tests what was found, not what was proved absent. A condition is never met by an endpoint that couldn't be assessed (`NOT_ASSESSED`: unreachable, handshake failed, PQ probes inconclusive), and `legacy` is met only by `legacy_tls: yes`, not by `inconclusive` or `not_tested`. So status 0 means "nothing that was assessed met a condition", not "every endpoint passed". Status 4 covers only the case where nothing at all could be assessed. For a strict gate, also check the summary line, or count `NOT_ASSESSED` rows in the CSV or JSON Lines.
+
+On Ctrl-C, `pqsweep` says what it's doing, stops starting new probes, lets running ones finish within `--timeout`, writes everything it has, and exits 3. Press Ctrl-C again to stop at once: that discards the table and the CSV, which are only written at the end, keeps the JSON Lines already written, and exits with status 130. A closed terminal or dropped SSH session (SIGHUP), SIGTERM and SIGQUIT are handled the same way, and any subfinder, dnsx or naabu that is running is stopped with it.
+
+If an output fails, `pqsweep` stops early, still writes the other outputs, and exits 3. The table's summary line then says `stopped early by an error, partial` (after Ctrl-C it says `interrupted, partial`). For example, `| head` closes standard output early, and the `--csv` file is still written.
+
+## How it works
+
+"Post-quantum ciphersuites" is a misnomer. In TLS 1.3, PQ protection is negotiated in the **key-exchange group**, so `pqsweep` reports groups. It tests six:
+- the three hybrids `X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024`;
+- the three pure ML-KEM groups `MLKEM512`, `MLKEM768` and `MLKEM1024`.
+
+The probes for one endpoint run one at a time by default (`--parallel-probes N` overlaps steps 3 and 4):
+
+1. **Browser-like handshake:** it offers `X25519MLKEM768`, X25519, P-256 and P-384, much as current Chrome and Firefox do.
+2. **Classical fallback:** if that handshake is dropped, a small classical handshake follows. If that one succeeds, the browser-like handshake is tried once more. If it is dropped again, and no larger handshake gets an answer later, something on the path is choking on the large PQ ClientHello (about 1.5 KB).
+3. **One TLS 1.3 handshake per PQ group.**
+4. **TLS 1.2, 1.1 and 1.0 checks.** A refused one is retried with [zcrypto](https://github.com/zmap/zcrypto), which still offers some things Go's TLS stack has dropped (SHA-1 signatures in TLS 1.2, which a few old servers need).
+5. **A classical-only TLS 1.3 handshake,** used to tell "PQ only" from "PQ preferred".
+
+`--quick` skips every probe that can't change the verdict.
+
+No application data is sent. Certificates are recorded, not validated.
+
+## Performance and large sweeps
+
+`pqsweep` already probes up to `-c` endpoints at once (default 100) across every CPU core. Running more copies or threads wouldn't help; it would only get around `--rate`. A full probe of one endpoint costs a few milliseconds of CPU. What decides the speed:
+
+| Cost | Rough time | What helps |
+|---|---|---|
+| Addresses that don't answer (filtered or unused) | each waits `--connect-timeout` (2 s), divided by `-c` | `--prescan naabu`; `--connect-timeout 1s` on a LAN |
+| Live endpoints | handshakes per endpoint ÷ `--rate` (200/s by default) | `--quick` (2 handshakes instead of 9 for a typical PQ-preferred server, 1 instead of 3 for TLS 1.2 only, 7 instead of 10 for TLS 1.3 without PQ); a higher `--rate` |
+| A few endpoints over a slow link | each probe waits for the last | `--parallel-probes 4 --per-host 4` (about 2.5× faster at 50 ms round trip); avoid on small devices, which may reset the extra connections |
+
+Take a /16 with 5% of addresses live:
+- **At the defaults:** about 22 minutes, almost all of it waiting on dead addresses.
+- **With `--prescan naabu --quick`:** about 6 minutes. naabu checks the 65,536 addresses at `--rate`, then only about 6,600 handshakes remain.
+- **The same at `--rate 1000`:** under 2 minutes.
+
+**For large sweeps of your own networks,** something like:
+
+```sh
+pqsweep 10.0.0.0/16 --prescan naabu --quick --rate 1000 -c 500
+```
+
+A large sweep spreads across many addresses, so `--per-host` and `--parallel-probes` don't need raising.
+
+- **Politeness:** `--per-host` caps how many connections any one IP address sees at once (default 2), and `--rate` caps new connections per second across the whole run.
+- **Memory:** the table and CSV keep every result in memory, about 2.5 KB per assessed endpoint, so roughly 160 MB for 65,536 endpoints. For very large sweeps, stream JSON Lines only (`--format jsonl`, no `--csv`).
+- **Limits outside pqsweep:**
+  - `-c` is lowered automatically to fit the open-file limit; `ulimit -n` raises that.
+  - Very high rates can exhaust ephemeral ports, which shows up as `cannot assign requested address` (on Linux).
+  - They can also fill NAT or firewall connection tables, or trip IDS/IPS alerts. Tell your network team before a big sweep.
+
+## Known limitations
+
+- **Key exchange only:** PQ certificates and signatures (ML-DSA) aren't assessed. The certificate's algorithms are recorded in the JSON Lines, nothing more.
+- **Probes are run from outside the system:** `UPGRADE` for TLS 1.3 without PQ can't distinguish "software too old" from "PQ disabled in a capable stack".
+- **`GOOD` describes this handshake path only:** a browser-like client got PQ on it. Other clients and other load-balancer members may differ. `--all-ips` probes every resolved address.
+- **PQ-only servers:** a server that accepts only pure ML-KEM is `GOOD`, but today's browsers can't connect to it. The reason text says so.
+- **SNI:** IP and subnet targets are probed without SNI, so servers that need SNI may answer with a default configuration.
+- **Exotic groups:** a TLS 1.3 server offering only groups Go lacks (for example FFDHE or Brainpool) may be under-reported.
+- **Not covered:** STARTTLS, QUIC, DTLS and SSLv2. SSLv3 is `not_tested`.
+- **CNAMEs:** only the final canonical name is recorded, not each CNAME hop.
+- **DHE-only servers aren't detected:** no probe offers finite-field DHE cipher suites (`TLS_DHE_…`). A TLS 1.2-or-older server that accepts nothing else is reported as `NOT_ASSESSED`, `handshake failed: received TLS alert: …`, where `UPGRADE` would be the right verdict. Its record shows every TLS version as `no`, which there means "no handshake in common with pqsweep's probes", not "the server doesn't speak it". If old equipment shows up as `handshake failed`, check it with another tool such as `testssl.sh`.
+- **Less-tested paths:** `MLKEM512`, `MLKEM768` and the retried TLS 1.2, 1.1 and 1.0 checks use zcrypto rather than Go's own TLS stack. These paths have had less interoperability testing, so a surprising result there is worth a second check.
+
+## Development
+
+```sh
+make check        # gofmt, go vet, staticcheck, then go test ./...
+go test -race ./...
+```
+
+The table, CSV and JSON golden files under `testdata/` are generated from the tool's own assessment. After an intended change, regenerate them with `go test ./internal/report ./internal/model -update` and review the diff.
+
+Development follows strict TDD. Every test runs against in-process servers on `127.0.0.1`, and nothing external is contacted. Smoke tests against public endpoints use the `live` build tag. They never run in CI, and they should only be run deliberately.
+
+[`demo/`](demo/README.md) starts slow TLS servers on `127.0.0.1`, for trying the live view without scanning anything real. [`docs/img/demo.cast`](docs/img/demo.cast) is the source of the recording above; [`demo/README.md`](demo/README.md) explains how to re-record it.
+
+## Licence
+
+`pqsweep` is released under the BSD 3-Clause licence (see [`LICENSE`](LICENSE)). Third-party licences are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

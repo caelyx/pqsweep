@@ -1,0 +1,34 @@
+# goreleaser v2: static builds for the four release targets.
+version: 2
+project_name: pqsweep
+
+builds:
+  - id: pqsweep
+    main: ./cmd/pqsweep
+    binary: pqsweep
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - THIRD_PARTY_NOTICES.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: git
+  sort: asc
+
+release:
+  # A tag such as v0.2.0-rc1 is published as a pre-release, not as "latest".
+  prerelease: auto

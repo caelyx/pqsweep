@@ -1,0 +1,58 @@
+{
+  "schema": "pqsweep/1",
+  "inputs": [
+    "203.0.113.0/24"
+  ],
+  "source": "input",
+  "fqdn": null,
+  "sni": null,
+  "ip": "203.0.113.25",
+  "port": 8443,
+  "cname_chain": [],
+  "scope": "in",
+  "status": "timeout",
+  "error": "dial tcp 203.0.113.25:8443: i/o timeout",
+  "tls": {
+    "max_version": null,
+    "versions": {
+      "1.0": "not_tested",
+      "1.1": "not_tested",
+      "1.2": "not_tested",
+      "1.3": "not_tested",
+      "ssl3": "not_tested"
+    },
+    "confirmed_by": {}
+  },
+  "pq": {
+    "default_group": null,
+    "groups": {
+      "MLKEM1024": "not_tested",
+      "MLKEM512": "not_tested",
+      "MLKEM768": "not_tested",
+      "SecP256r1MLKEM768": "not_tested",
+      "SecP384r1MLKEM1024": "not_tested",
+      "X25519MLKEM768": "not_tested"
+    },
+    "confirmed_by": {},
+    "classical_accepted": "not_tested"
+  },
+  "flags": {
+    "large_clienthello_intolerance": "not_tested",
+    "mtls_required": "not_tested",
+    "legacy_tls": "not_tested"
+  },
+  "cert": null,
+  "assessment": {
+    "classification": null,
+    "tier": "NOT_ASSESSED",
+    "tier_rank": 9,
+    "reason": "timeout: no TCP connection"
+  },
+  "probes": 0,
+  "duration_ms": 2001,
+  "scanned_at": "2026-12-04T09:12:03+11:00",
+  "tool": {
+    "version": "0.1.0",
+    "go": "go1.27.4"
+  }
+}

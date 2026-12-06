@@ -1,0 +1,191 @@
+package main
+
+import (
+	"os"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/caelyx/pqsweep/internal/model"
+	"github.com/spf13/pflag"
+)
+
+// TestReadmeListsEveryFlag keeps the README's Flags section in step with
+// --help: every flag (and short form) must appear there.
+func TestReadmeListsEveryFlag(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	section := regexp.MustCompile(`(?s)\n## Flags\n(.*?)\n## `).FindSubmatch(readme)
+	if section == nil {
+		t.Fatal("README.md has no \"## Flags\" section")
+	}
+	fs, _, err := parseFlags(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs.VisitAll(func(fl *pflag.Flag) {
+		if fl.Hidden {
+			return
+		}
+		long := regexp.MustCompile("`--" + regexp.QuoteMeta(fl.Name) + "[` ]")
+		if !long.Match(section[1]) {
+			t.Errorf("README Flags section doesn't list --%s", fl.Name)
+		}
+		if fl.Shorthand != "" && !regexp.MustCompile("`-"+regexp.QuoteMeta(fl.Shorthand)+"`").Match(section[1]) {
+			t.Errorf("README Flags section doesn't list -%s for --%s", fl.Shorthand, fl.Name)
+		}
+	})
+}
+
+// --fail-on is met only by what was found, never by what couldn't be
+// assessed. The help and the README must say so plainly,
+// because exit 0 from a CI gate is easily read as "nothing is red".
+func TestHelpAndReadmeSayFailOnIgnoresUnassessedEndpoints(t *testing.T) {
+	fs, _, err := parseFlags(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "never met by an endpoint that couldn't be assessed"
+	if usage := fs.Lookup("fail-on").Usage; !regexp.MustCompile(regexp.QuoteMeta(want)).MatchString(usage) {
+		t.Errorf("--fail-on help doesn't say it is %q:\n%s", want, usage)
+	}
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, heading := range []string{"Flags", "Exit status"} {
+		section := regexp.MustCompile(`(?s)\n## ` + heading + `\n(.*?)\n## `).FindSubmatch(readme)
+		if section == nil || !regexp.MustCompile(`(?i)`+regexp.QuoteMeta(want)).Match(section[1]) {
+			t.Errorf("README %q section doesn't say --fail-on is %q", heading, want)
+		}
+	}
+}
+
+func readmeSection(t *testing.T, heading string) string {
+	t.Helper()
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	section := regexp.MustCompile(`(?s)\n## ` + regexp.QuoteMeta(heading) + `\n(.*?)(\n## |\z)`).FindSubmatch(readme)
+	if section == nil {
+		t.Fatalf("README.md has no %q section", heading)
+	}
+	return string(section[1])
+}
+
+// The README says plainly what a verdict covers and how far it has been
+// validated.
+func TestReadmeSaysWhatAResultDoesAndDoesNotTellYou(t *testing.T) {
+	section := readmeSection(t, "What a result does and doesn't tell you")
+	flat := regexp.MustCompile(`\s+`).ReplaceAllString(section, " ")
+	for what, want := range map[string]string{
+		"key exchange only":             `(?i)key exchange only`,
+		"certificates and signatures":   `(?i)certificates and signatures`,
+		"data at rest":                  `data at rest`,
+		"whatever terminates TLS":       `terminates TLS`,
+		"CDN edge":                      `CDN edge`,
+		"load balancer":                 `load balancer`,
+		"TLS-inspecting proxy":          `TLS-inspecting proxy`,
+		"may differ from the origin":    `origin`,
+		"inconclusive":                  "`inconclusive`",
+		"NOT_ASSESSED":                  "`NOT_ASSESSED`",
+		"not established":               `not established`,
+		"the validation figure":         `on only 2 endpoints`,
+		"what the fixtures are":         `Go's .*TLS.* and .*zcrypto`,
+		"other stacks are less checked": `less well validated`,
+		"the DHE-only limitation":       `DHE`,
+	} {
+		if !regexp.MustCompile(want).MatchString(flat) {
+			t.Errorf("the section doesn't cover %s (want a match for %s)", what, want)
+		}
+	}
+}
+
+// One name for one thing: the README ties "verdict" to the
+// tier field and column and the table's RESULT column, and explains the
+// CSV's columns.
+func TestReadmeTiesVerdictTierAndResultTogether(t *testing.T) {
+	verdicts := readmeSection(t, "Verdicts")
+	for _, want := range []string{"`tier`", "RESULT", "`assessment.tier`", "`tier_rank`"} {
+		if !strings.Contains(verdicts, want) {
+			t.Errorf("README Verdicts section doesn't mention %s", want)
+		}
+	}
+	output := readmeSection(t, "Output")
+	for _, column := range []string{"tier_rank", "tier", "reason", "error", "classification", "default_group", "classical_accepted",
+		"large_clienthello_intolerance", "mtls_required", "legacy_tls", "status", "scope", "source", "cname_chain", "sni"} {
+		if !regexp.MustCompile("\\| `" + column + "`").MatchString(output) {
+			t.Errorf("README's CSV column legend has no row for %s", column)
+		}
+	}
+}
+
+// The supported platforms are stated where people install:
+// the release has no Windows build, and the source doesn't compile there.
+func TestReadmeInstallNamesTheSupportedPlatforms(t *testing.T) {
+	install := readmeSection(t, "Install")
+	for _, want := range []string{"macOS", "Linux", "amd64", "arm64", "Windows isn't supported", "WSL"} {
+		if !strings.Contains(install, want) {
+			t.Errorf("README Install section doesn't mention %q", want)
+		}
+	}
+	release, err := os.ReadFile("../../.goreleaser.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^\s*goos: \[darwin, linux\]$`).Match(release) {
+		t.Error(".goreleaser.yaml no longer builds for exactly darwin and linux: update the README's Install section with it")
+	}
+}
+
+// jsonFieldPaths lists the JSON keys a value of type t is written with, as
+// dotted paths, in struct order. It follows nested structs and pointers to
+// them; a map's keys are data, not schema, so a map is one field.
+func jsonFieldPaths(t reflect.Type, prefix string) []string {
+	var out []string
+	for i := range t.NumField() {
+		f := t.Field(i)
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "-" || name == "" {
+			continue
+		}
+		out = append(out, prefix+name)
+		ft := f.Type
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		if ft.Kind() == reflect.Struct && ft != reflect.TypeFor[time.Time]() {
+			out = append(out, jsonFieldPaths(ft, prefix+name+".")...)
+		}
+	}
+	return out
+}
+
+// The README is the reference for the JSON Lines record. Its field table
+// must list exactly the fields the model writes, in the order they are
+// written, so it can't drift from the struct tags in internal/model.
+func TestReadmeJSONLinesFieldTableMatchesTheModel(t *testing.T) {
+	output := readmeSection(t, "Output")
+	_, jsonl, ok := strings.Cut(output, "\n### JSON Lines\n")
+	if !ok {
+		t.Fatal("README Output section has no \"### JSON Lines\" subsection")
+	}
+	var got []string
+	for _, m := range regexp.MustCompile("(?m)^\\| `([a-z0-9_.]+)` \\|").FindAllStringSubmatch(jsonl, -1) {
+		got = append(got, m[1])
+	}
+	// MarshalJSON adds "schema" ahead of the struct's own fields.
+	want := append([]string{"schema"}, jsonFieldPaths(reflect.TypeFor[model.Result](), "")...)
+	if !slices.Equal(got, want) {
+		t.Errorf("README's JSON Lines field table doesn't match internal/model:\n got  %v\n want %v", got, want)
+	}
+	if !strings.Contains(jsonl, "`"+model.SchemaVersion+"`") {
+		t.Errorf("README's JSON Lines section doesn't name the schema %s", model.SchemaVersion)
+	}
+}

@@ -1,0 +1,7 @@
+HOST             RESULT
+example.com      GOOD         PQ preferred (X25519MLKEM768); classical also accepted
+api.example.com  UPGRADE      Max TLS 1.2, so PQ is impossible — upgrade to a TLS 1.3 stack with PQ support
+
+Summary: 1 GOOD · 0 RECONFIGURE · 1 UPGRADE · 1 NOT_ASSESSED (1 NXDOMAIN)   (3 endpoints, 4 s)
+(1 unassessed endpoint found by enumeration isn't shown; use --show-unassessed to list it, or --csv FILE to keep it)
+pqsweep assesses TLS key exchange only; certificates and signatures, data at rest and other protocols are not assessed.

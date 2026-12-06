@@ -1,0 +1,11 @@
+HOST                  RESULT
+www.example.com       GOOD         PQ preferred (X25519MLKEM768); classical also accepted
+api.example.com:8443  RECONFIGURE  PQ supported (SecP256r1MLKEM768) but browser-like clients get X25519 — enable or prefer X25519MLKEM768
+[2001:db8::5]:8443    RECONFIGURE  PQ supported (MLKEM1024) but browser-like clients can't connect — enable X25519MLKEM768
+legacy.example.com    UPGRADE      Max TLS 1.2, so PQ is impossible — upgrade to a TLS 1.3 stack with PQ support · TLS 1.0/1.1 enabled
+203.0.113.9           UPGRADE      TLS 1.3 without PQ groups — enable X25519MLKEM768, or upgrade if it isn't supported
+203.0.113.25          UPGRADE      TLS 1.3 without PQ groups — enable X25519MLKEM768, or upgrade if it isn't supported
+old.example.com       NOT_ASSESSED timeout: no TCP connection
+
+Summary: 1 GOOD · 2 RECONFIGURE · 3 UPGRADE · 1 NOT_ASSESSED (1 timeout)   (7 endpoints, 41 s)
+pqsweep assesses TLS key exchange only; certificates and signatures, data at rest and other protocols are not assessed.

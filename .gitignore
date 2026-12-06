@@ -1,0 +1,12 @@
+/pqsweep
+/dist/
+*.test
+*.out
+demo-targets.txt
+# Scan results and recordings made at the top level are never committed:
+# they can hold real host names and their weaknesses.
+/*.csv
+/*.json
+/*.jsonl
+/*.cast
+/*.gif
