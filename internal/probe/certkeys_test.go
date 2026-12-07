@@ -1,0 +1,338 @@
+package probe
+
+import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"math/big"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/caelyx/pqsweep/internal/model"
+	fx "github.com/caelyx/pqsweep/internal/testutil/tlsfixture"
+)
+
+// Test chains for certKeys. Every certificate is made here, so each case
+// says exactly which key signed what.
+
+type keyKind int
+
+const (
+	kP256 keyKind = iota
+	kP384
+	kRSA
+	kEd25519
+)
+
+var (
+	rsaOnce sync.Once
+	rsaKey  *rsa.PrivateKey
+	serial  atomic.Int64
+)
+
+func newKey(t *testing.T, k keyKind) crypto.Signer {
+	t.Helper()
+	switch k {
+	case kP256:
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	case kP384:
+		key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	case kRSA:
+		rsaOnce.Do(func() { // RSA generation is slow; one key serves every test
+			var err error
+			if rsaKey, err = rsa.GenerateKey(rand.Reader, 2048); err != nil {
+				panic(err)
+			}
+		})
+		return rsaKey
+	}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// node is a certificate and the key it certifies.
+type node struct {
+	cert *x509.Certificate
+	key  crypto.Signer
+}
+
+// issue makes a certificate for a new key of kind k, named name, signed by
+// parent (self-signed if parent is nil). isCA makes it a CA certificate.
+func issue(t *testing.T, name string, k keyKind, parent *node, isCA bool) *node {
+	t.Helper()
+	key := newKey(t, k)
+	return issueFor(t, name, key, parent, isCA)
+}
+
+func issueFor(t *testing.T, name string, key crypto.Signer, parent *node, isCA bool) *node {
+	t.Helper()
+	tpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(serial.Add(1)),
+		Subject:               pkix.Name{CommonName: name},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		BasicConstraintsValid: true,
+		IsCA:                  isCA,
+	}
+	if isCA {
+		tpl.KeyUsage = x509.KeyUsageCertSign
+	} else {
+		tpl.DNSNames = []string{name}
+	}
+	signerCert, signerKey := tpl, key
+	if parent != nil {
+		signerCert, signerKey = parent.cert, parent.key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, signerCert, key.Public(), signerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &node{c, key}
+}
+
+func served(ns ...*node) []*x509.Certificate {
+	out := make([]*x509.Certificate, len(ns))
+	for i, n := range ns {
+		out[i] = n.cert
+	}
+	return out
+}
+
+func TestCertKeysFindsP256CAKeys(t *testing.T) {
+	p384Root := issue(t, "P-384 root", kP384, nil, true)
+	p256Root := issue(t, "P-256 root", kP256, nil, true)
+	rsaRoot := issue(t, "RSA root", kRSA, nil, true)
+
+	p256UnderP384 := issue(t, "P-256 issuing CA", kP256, p384Root, true)
+	p384UnderP256 := issue(t, "P-384 issuing CA", kP384, p256Root, true)
+	p384UnderP384 := issue(t, "P-384 issuing CA, P-384 root", kP384, p384Root, true)
+	p256UnderRSA := issue(t, "P-256 issuing CA, RSA root", kP256, rsaRoot, true)
+	rsaUnderRSA := issue(t, "RSA issuing CA", kRSA, rsaRoot, true)
+
+	leafOf := func(parent *node) *node { return issue(t, "www.example.com", kP384, parent, false) }
+	unrelatedP256CA := issue(t, "unrelated P-256 CA", kP256, p384Root, true)
+
+	// A two-level intermediate: leaf ← P-384 CA ← P-256 CA ← P-384 root.
+	p384UnderP256Int := issue(t, "P-384 CA under a P-256 intermediate", kP384, p256UnderP384, true)
+	deepLeaf := leafOf(p384UnderP256Int)
+
+	cases := []struct {
+		name  string
+		chain []*x509.Certificate
+		want  model.CAKeyFinding
+	}{
+		{"empty chain", nil, model.CAKeyNone},
+		{"issuing CA is P-256", served(leafOf(p256UnderP384), p256UnderP384), model.CAKeyIssuing},
+		{"issuing CA is P-256 under an RSA root", served(leafOf(p256UnderRSA), p256UnderRSA), model.CAKeyIssuing},
+		{"issuing CA P-384, unserved root P-256 (inferred)", served(leafOf(p384UnderP256), p384UnderP256), model.CAKeyRootInferred},
+		{"issuing CA P-384, served root P-256", served(leafOf(p384UnderP256), p384UnderP256, p256Root), model.CAKeyHigher},
+		{"P-384 throughout", served(leafOf(p384UnderP384), p384UnderP384), model.CAKeyNone},
+		{"P-384 throughout, root served", served(leafOf(p384UnderP384), p384UnderP384, p384Root), model.CAKeyNone},
+		{"RSA throughout", served(leafOf(rsaUnderRSA), rsaUnderRSA), model.CAKeyNone},
+		{"P-256 CA higher in a served chain", served(deepLeaf, p384UnderP256Int, p256UnderP384), model.CAKeyHigher},
+		{"misordered chain", served(deepLeaf, p256UnderP384, p384UnderP256Int), model.CAKeyHigher},
+		{"unrelated extra P-256 CA is ignored", served(leafOf(p384UnderP384), unrelatedP256CA, p384UnderP384), model.CAKeyNone},
+		{"leaf only, issuer P-256 (inferred)", served(leafOf(p256UnderP384)), model.CAKeyIssuingInferred},
+		{"leaf only, issuer P-384", served(leafOf(p384UnderP384)), model.CAKeyNone},
+		{"leaf only, issuer RSA", served(leafOf(rsaUnderRSA)), model.CAKeyNone},
+		{"leaf signed directly by a served P-256 root", served(leafOf(p256Root), p256Root), model.CAKeyIssuing},
+		{"leaf signed directly by an unserved P-256 root", served(leafOf(p256Root)), model.CAKeyIssuingInferred},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := certKeys(c.chain).CA; got != c.want {
+				t.Errorf("CA = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// The strongest finding wins: an issuing P-256 CA under a P-256 root is
+// still "issuing", not "higher".
+func TestCertKeysReportsTheStrongestFinding(t *testing.T) {
+	p256Root := issue(t, "P-256 root", kP256, nil, true)
+	p256Int := issue(t, "P-256 issuing CA", kP256, p256Root, true)
+	leaf := issue(t, "www.example.com", kP384, p256Int, false)
+	for _, chain := range [][]*x509.Certificate{served(leaf, p256Int), served(leaf, p256Int, p256Root)} {
+		if got := certKeys(chain).CA; got != model.CAKeyIssuing {
+			t.Errorf("%d certificates: CA = %v, want %v", len(chain), got, model.CAKeyIssuing)
+		}
+	}
+}
+
+// The server's own key is reported separately, and a self-signed server
+// certificate has no CA to judge.
+func TestCertKeysServerKey(t *testing.T) {
+	root := issue(t, "P-384 root", kP384, nil, true)
+	p256Int := issue(t, "P-256 issuing CA", kP256, root, true)
+	p384Int := issue(t, "P-384 issuing CA", kP384, root, true)
+	cases := []struct {
+		name     string
+		chain    []*x509.Certificate
+		wantCA   model.CAKeyFinding
+		wantLeaf bool
+	}{
+		{"P-256 server key, P-384 CA", served(issue(t, "a", kP256, p384Int, false), p384Int), model.CAKeyNone, true},
+		{"P-256 server key, P-256 CA", served(issue(t, "b", kP256, p256Int, false), p256Int), model.CAKeyIssuing, true},
+		{"P-384 server key", served(issue(t, "c", kP384, p384Int, false), p384Int), model.CAKeyNone, false},
+		{"RSA server key", served(issue(t, "d", kRSA, p384Int, false), p384Int), model.CAKeyNone, false},
+		{"Ed25519 server key", served(issue(t, "e", kEd25519, p384Int, false), p384Int), model.CAKeyNone, false},
+		{"self-signed P-256 server certificate", served(issue(t, "f", kP256, nil, false)), model.CAKeyNone, true},
+		{"self-signed P-256 CA as the server certificate", served(issue(t, "g", kP256, nil, true)), model.CAKeyNone, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := certKeys(c.chain)
+			if got.CA != c.wantCA || got.LeafP256 != c.wantLeaf {
+				t.Errorf("got %+v, want CA %v, LeafP256 %v", got, c.wantCA, c.wantLeaf)
+			}
+		})
+	}
+}
+
+// Two CAs that sign each other must not send the walk round for ever, and
+// a certificate with a matching name but a different key isn't its issuer.
+func TestCertKeysPathBuilding(t *testing.T) {
+	aKey, bKey := newKey(t, kP384), newKey(t, kP384)
+	a0 := issueFor(t, "CA A", aKey, nil, true)
+	b0 := issueFor(t, "CA B", bKey, nil, true)
+	aByB := issueFor(t, "CA A", aKey, b0, true)
+	bByA := issueFor(t, "CA B", bKey, a0, true)
+	leaf := issue(t, "www.example.com", kP384, a0, false)
+	if got := certKeys(served(leaf, aByB, bByA)); got.CA != model.CAKeyNone {
+		t.Errorf("cross-signed loop: CA = %v, want none", got.CA)
+	}
+
+	// The real issuer is P-384; an impostor with the same name has a
+	// P-256 key. Only the one whose key verifies the leaf counts.
+	root := issue(t, "P-384 root", kP384, nil, true)
+	realCA := issue(t, "Issuing CA", kP384, root, true)
+	impostor := issue(t, "Issuing CA", kP256, root, true)
+	leaf2 := issue(t, "www.example.com", kP384, realCA, false)
+	if got := certKeys(served(leaf2, impostor, realCA)); got.CA != model.CAKeyNone {
+		t.Errorf("impostor with the issuer's name: CA = %v, want none", got.CA)
+	}
+
+	// A non-CA certificate with the issuer's name and key isn't an issuer.
+	notCA := issueFor(t, "Issuing CA", impostor.key, root, false)
+	leaf3 := issue(t, "www.example.com", kP384, impostor, false)
+	if got := certKeys(served(leaf3, notCA)); got.CA != model.CAKeyIssuingInferred {
+		t.Errorf("non-CA namesake: CA = %v, want %v (inferred from the leaf's signature)", got.CA, model.CAKeyIssuingInferred)
+	}
+}
+
+func sigDER(t *testing.T, r, s *big.Int) []byte {
+	t.Helper()
+	b, err := asn1.Marshal(struct{ R, S *big.Int }{r, s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestECDSASigFits256(t *testing.T) {
+	pow := func(n uint) *big.Int { return new(big.Int).Lsh(big.NewInt(1), n) }
+	minus1 := func(b *big.Int) *big.Int { return new(big.Int).Sub(b, big.NewInt(1)) }
+	cases := []struct {
+		name         string
+		sig          []byte
+		fits, parsed bool
+	}{
+		{"both small", sigDER(t, big.NewInt(5), big.NewInt(7)), true, true},
+		{"both exactly 256 bits", sigDER(t, minus1(pow(256)), minus1(pow(256))), true, true},
+		{"r 257 bits", sigDER(t, pow(256), big.NewInt(7)), false, true},
+		{"s 257 bits", sigDER(t, big.NewInt(5), pow(256)), false, true},
+		{"short r, long s (P-384-sized)", sigDER(t, big.NewInt(5), minus1(pow(384))), false, true},
+		{"zero r", sigDER(t, big.NewInt(0), big.NewInt(7)), false, false},
+		{"negative s", sigDER(t, big.NewInt(5), big.NewInt(-7)), false, false},
+		{"garbage", []byte{0x01, 0x02, 0x03}, false, false},
+		{"empty", nil, false, false},
+		{"trailing data", append(sigDER(t, big.NewInt(5), big.NewInt(7)), 0x00), false, false},
+	}
+	for _, c := range cases {
+		fits, parsed := ecdsaSigFits256(c.sig)
+		if fits != c.fits || parsed != c.parsed {
+			t.Errorf("%s: got fits %v parsed %v, want fits %v parsed %v", c.name, fits, parsed, c.fits, c.parsed)
+		}
+	}
+}
+
+// Real signatures: every P-256 signature fits in 256 bits, and no P-384
+// signature does (the chance one would is about 2^-256).
+func TestECDSASigFits256OnRealSignatures(t *testing.T) {
+	digest := make([]byte, 32)
+	for _, c := range []struct {
+		curve elliptic.Curve
+		want  bool
+	}{{elliptic.P256(), true}, {elliptic.P384(), false}} {
+		key, err := ecdsa.GenerateKey(c.curve, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 200 {
+			sig, err := ecdsa.SignASN1(rand.Reader, key, digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fits, parsed := ecdsaSigFits256(sig); !parsed || fits != c.want {
+				t.Fatalf("%s signature: fits %v parsed %v, want fits %v", c.curve.Params().Name, fits, parsed, c.want)
+			}
+		}
+	}
+}
+
+// The prober records what the served chain shows, from the same handshake
+// as the recorded certificate.
+func TestProbeRecordsCertKeys(t *testing.T) {
+	cases := []struct {
+		name     string
+		cert     tls.Certificate
+		wantCA   model.CAKeyFinding
+		wantLeaf bool
+	}{
+		{"P-256 intermediate", fx.ChainCert(t, elliptic.P256(), elliptic.P384()), model.CAKeyIssuing, false},
+		{"P-256 root, not served", fx.ChainCert(t, elliptic.P384(), elliptic.P256()), model.CAKeyRootInferred, false},
+		{"P-384 throughout", fx.ChainCert(t, elliptic.P384(), elliptic.P384()), model.CAKeyNone, false},
+		{"self-signed P-384 server certificate", fx.Cert(t), model.CAKeyNone, false},
+		{"P-256 server key", p256ServerCert(t), model.CAKeyNone, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			addr := fx.GoServer(t, &tls.Config{Certificates: []tls.Certificate{c.cert}})
+			r := probeAddr(t, addr)
+			if r.CertKeys.CA != c.wantCA || r.CertKeys.LeafP256 != c.wantLeaf {
+				t.Errorf("CertKeys = %+v, want CA %v, LeafP256 %v", r.CertKeys, c.wantCA, c.wantLeaf)
+			}
+		})
+	}
+}
+
+// p256ServerCert is a self-signed server certificate with a P-256 key.
+func p256ServerCert(t *testing.T) tls.Certificate {
+	n := issue(t, fx.CN, kP256, nil, false)
+	return tls.Certificate{Certificate: [][]byte{n.cert.Raw}, PrivateKey: n.key}
+}

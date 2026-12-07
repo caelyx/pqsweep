@@ -238,6 +238,7 @@ func Assess(r model.Result) model.Assessment {
 		if r.Flags.MTLSRequired == model.Yes {
 			reason += " · client certificate required"
 		}
+		reason += certKeyNotes(r.CertKeys)
 		a := verdict(row.class, tier, reason)
 		if tier == model.TierNotAssessed {
 			a.Cause = causeInconclusive // the only unassessed row of the table
@@ -256,9 +257,10 @@ func verdict(c model.Classification, t model.Tier, reason string) model.Assessme
 }
 
 // FailOn is the --fail-on condition set.
-type FailOn struct{ amber, red, legacy bool }
+type FailOn struct{ amber, red, legacy, p256CA bool }
 
-// ParseFailOn parses a comma-separated list of amber, red and legacy.
+// ParseFailOn parses a comma-separated list of amber, red, legacy and
+// p256-ca.
 func ParseFailOn(s string) (FailOn, error) {
 	var f FailOn
 	if strings.TrimSpace(s) == "" {
@@ -272,8 +274,10 @@ func ParseFailOn(s string) (FailOn, error) {
 			f.red = true
 		case "legacy":
 			f.legacy = true
+		case "p256-ca":
+			f.p256CA = true
 		default:
-			return FailOn{}, fmt.Errorf("--fail-on: unknown condition %q (want amber, red, legacy, reconfigure or upgrade)", strings.TrimSpace(part))
+			return FailOn{}, fmt.Errorf("--fail-on: unknown condition %q (want amber, red, legacy, p256-ca, reconfigure or upgrade)", strings.TrimSpace(part))
 		}
 	}
 	return f, nil
@@ -288,5 +292,7 @@ func (f FailOn) Triggered(r model.Result) bool {
 	t := r.Assessment.Tier
 	return (f.amber && (t == model.TierReconfigure || t == model.TierUpgrade)) ||
 		(f.red && t == model.TierUpgrade) ||
-		(f.legacy && r.Flags.LegacyTLS == model.Yes)
+		(f.legacy && r.Flags.LegacyTLS == model.Yes) ||
+		// Like the other conditions, never met by an unassessed endpoint.
+		(f.p256CA && r.CertKeys.CA != model.CAKeyNone && t != model.TierNotAssessed)
 }

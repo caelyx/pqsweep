@@ -585,6 +585,7 @@ func (s *session) observeLocked(o outcome) {
 	if o.accepted() && s.r.Cert == nil && len(o.certs) > 0 {
 		c := certInfo(o.certs[0])
 		s.r.Cert = &c
+		s.r.CertKeys = certKeys(o.certs) // the same handshake's chain
 	}
 	if o.certRequested {
 		s.certRequested = true

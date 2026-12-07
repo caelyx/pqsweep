@@ -5,6 +5,7 @@ package assess_test
 
 import (
 	"context"
+	"crypto/elliptic"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -239,3 +240,31 @@ type slowDial struct{}
 func (slowDial) Error() string   { return "no answer from the far end" }
 func (slowDial) Timeout() bool   { return true }
 func (slowDial) Temporary() bool { return true }
+
+// A served chain with an ECDSA P-256 CA key gets the note, and the
+// verdict is still about key exchange.
+func TestP256CAChainGetsTheNoteAndKeepsItsVerdict(t *testing.T) {
+	cases := []struct {
+		name string
+		cert tls.Certificate
+		note string // "" means no P-256 note at all
+	}{
+		{"P-256 intermediate", fx.ChainCert(t, elliptic.P256(), elliptic.P384()), "issuing CA key is ECDSA P-256: Chrome distrusts it from 15 Mar 2027 — get a replacement certificate"},
+		{"P-256 root, not served", fx.ChainCert(t, elliptic.P384(), elliptic.P256()), "root CA key looks ECDSA P-256 (inferred): Chrome may distrust from 15 Mar 2027"},
+		{"P-384 throughout", fx.ChainCert(t, elliptic.P384(), elliptic.P384()), ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := verdictOf(t, fx.GoServer(t, &tls.Config{Certificates: []tls.Certificate{c.cert}}))
+			if a.Tier != model.TierGood || !strings.HasPrefix(a.Reason, "PQ preferred (X25519MLKEM768)") {
+				t.Errorf("verdict %s %q; want GOOD, PQ preferred", a.Tier, a.Reason)
+			}
+			if c.note == "" && strings.Contains(a.Reason, "P-256") {
+				t.Errorf("reason %q; want no P-256 note", a.Reason)
+			}
+			if c.note != "" && !strings.HasSuffix(a.Reason, " · "+c.note) {
+				t.Errorf("reason %q; want it to end with %q", a.Reason, c.note)
+			}
+		})
+	}
+}

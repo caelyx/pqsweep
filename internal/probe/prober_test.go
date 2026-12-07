@@ -132,7 +132,7 @@ func TestProbeDefaultGoServerPrefersPQ(t *testing.T) {
 	}
 	if c.SubjectCN != fixtureCN || strings.Join(c.SANs, ",") != "fixture.test,www.example.com" ||
 		!c.NotAfter.Equal(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)) ||
-		c.PublicKeyAlg != "ECDSA-P256" || c.SignatureAlg != "ECDSA-SHA256" {
+		c.PublicKeyAlg != "ECDSA-P384" || c.SignatureAlg != "ECDSA-SHA384" {
 		t.Errorf("cert = %+v", *c)
 	}
 	if r.ScannedAt.IsZero() || r.DurationMS < 0 {

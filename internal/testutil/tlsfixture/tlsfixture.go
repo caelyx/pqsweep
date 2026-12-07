@@ -31,10 +31,13 @@ var (
 
 const CN = "fixture.test"
 
+// Cert is the fixtures' self-signed server certificate. Its key is P-384,
+// not P-256, so reasons in tests about key exchange don't carry the
+// ECDSA P-256 server-key note.
 func Cert(t testing.TB) tls.Certificate {
 	t.Helper()
 	certOnce.Do(func() {
-		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 		if err != nil {
 			panic(err)
 		}
@@ -52,6 +55,50 @@ func Cert(t testing.TB) tls.Certificate {
 		certDER, certKey = der, k
 	})
 	return tls.Certificate{Certificate: [][]byte{certDER}, PrivateKey: certKey}
+}
+
+// ChainCert is a server certificate (P-384 key) issued by an intermediate CA
+// with an intCurve key, which is issued by a root with a rootCurve key. The
+// server sends its certificate and the intermediate, not the root, as most
+// servers do.
+func ChainCert(t testing.TB, intCurve, rootCurve elliptic.Curve) tls.Certificate {
+	t.Helper()
+	mk := func(name string, curve elliptic.Curve, isCA bool, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) (*x509.Certificate, *ecdsa.PrivateKey) {
+		k, err := ecdsa.GenerateKey(curve, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl := &x509.Certificate{
+			SerialNumber:          big.NewInt(time.Now().UnixNano()),
+			Subject:               pkix.Name{CommonName: name},
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC),
+			BasicConstraintsValid: true,
+			IsCA:                  isCA,
+		}
+		if isCA {
+			tpl.KeyUsage = x509.KeyUsageCertSign
+		} else {
+			tpl.DNSNames = []string{CN}
+			tpl.KeyUsage = x509.KeyUsageDigitalSignature
+		}
+		if parent == nil {
+			parent, parentKey = tpl, k
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tpl, parent, &k.PublicKey, parentKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, k
+	}
+	root, rootKey := mk("fixture root", rootCurve, true, nil, nil)
+	inter, interKey := mk("fixture intermediate", intCurve, true, root, rootKey)
+	leaf, leafKey := mk(CN, elliptic.P384(), false, inter, interKey)
+	return tls.Certificate{Certificate: [][]byte{leaf.Raw, inter.Raw}, PrivateKey: leafKey}
 }
 
 // Listen opens a loopback TCP listener closed at test cleanup.
