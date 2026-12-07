@@ -1,12 +1,14 @@
 package probe
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -335,4 +337,153 @@ func TestProbeRecordsCertKeys(t *testing.T) {
 func p256ServerCert(t *testing.T) tls.Certificate {
 	n := issue(t, fx.CN, kP256, nil, false)
 	return tls.Certificate{Certificate: [][]byte{n.cert.Raw}, PrivateKey: n.key}
+}
+
+// A hostile server can send hundreds of CA certificates with one name.
+// Path building must stay cheap: it runs on every endpoint, under the
+// session's lock, outside any deadline.
+func TestCertKeysBoundsTheWorkOnHostileChains(t *testing.T) {
+	const n = 600 // about 150 KB, well inside crypto/tls's limit on a Certificate message
+	pubs := make([]ed25519.PublicKey, n+1)
+	privs := make([]ed25519.PrivateKey, n+1)
+	for i := range pubs {
+		var err error
+		if pubs[i], privs[i], err = ed25519.GenerateKey(rand.Reader); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk := func(pub ed25519.PublicKey, signer ed25519.PrivateKey, isCA bool) *x509.Certificate {
+		tpl := &x509.Certificate{SerialNumber: big.NewInt(serial.Add(1)), Subject: pkix.Name{CommonName: "X"},
+			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), BasicConstraintsValid: true, IsCA: isCA}
+		der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, pub, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	// CA i has key i and is signed by key i+1; the leaf is signed by key 0.
+	// Served last-first, so the right issuer is always the last candidate.
+	chain := []*x509.Certificate{mk(pubs[n], privs[0], false)}
+	for i := n - 1; i >= 0; i-- {
+		chain = append(chain, mk(pubs[i], privs[i+1], true))
+	}
+	start := time.Now()
+	certKeys(chain)
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("certKeys took %v on %d same-named CAs; want it bounded", d, n)
+	}
+}
+
+// resignSHA1 re-signs an RSA-signed certificate with SHA-1, as old CAs did
+// (crypto/x509 no longer makes SHA-1 signatures).
+func resignSHA1(t *testing.T, c *x509.Certificate, key *rsa.PrivateKey) *x509.Certificate {
+	t.Helper()
+	var cert struct {
+		TBS asn1.RawValue
+		Alg pkix.AlgorithmIdentifier
+		Sig asn1.BitString
+	}
+	if _, err := asn1.Unmarshal(c.Raw, &cert); err != nil {
+		t.Fatal(err)
+	}
+	sha256RSA := []byte{0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b} // 1.2.840.113549.1.1.11
+	sha1RSA := []byte{0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05}   // 1.2.840.113549.1.1.5, same length
+	tbs := bytes.Replace(cert.TBS.FullBytes, sha256RSA, sha1RSA, 1)
+	h := sha1.Sum(tbs)
+	sig, err := rsa.SignPKCS1v15(nil, key, crypto.SHA1, h[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert.TBS = asn1.RawValue{FullBytes: tbs}
+	cert.Alg.Algorithm = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 5}
+	cert.Sig = asn1.BitString{Bytes: sig, BitLength: 8 * len(sig)}
+	der, err := asn1.Marshal(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.SignatureAlgorithm != x509.SHA1WithRSA {
+		t.Fatalf("re-signed certificate has %v", out.SignatureAlgorithm)
+	}
+	return out
+}
+
+// crypto/x509 won't check a SHA-1 signature. The walk must still check it,
+// or any CA with the issuer's name would pass for the issuer, in whatever
+// order the server sent them.
+func TestCertKeysChecksSHA1Signatures(t *testing.T) {
+	p256Root := issue(t, "P-256 root", kP256, nil, true)
+	realCA := issue(t, "Issuing CA", kRSA, p256Root, true)
+	stale := issue(t, "Issuing CA", kP256, p256Root, true) // same name, P-256 key
+	leaf := resignSHA1(t, issue(t, "www.example.com", kP384, realCA, false).cert, rsaKey)
+	// The real path is leaf ← RSA CA ← served P-256 root: a P-256 key above
+	// the issuing CA. The stale namesake must never be taken for the issuer.
+	for _, chain := range [][]*x509.Certificate{
+		{leaf, stale.cert, realCA.cert, p256Root.cert},
+		{leaf, realCA.cert, stale.cert, p256Root.cert},
+	} {
+		if got := certKeys(chain).CA; got != model.CAKeyHigher {
+			t.Errorf("CA = %v, want %v", got, model.CAKeyHigher)
+		}
+	}
+}
+
+// The inference holds whatever hash the P-256 key signed with.
+func TestSignedByP256AnyHash(t *testing.T) {
+	key := newKey(t, kP256)
+	parent := issueFor(t, "P-256 CA", key, nil, true)
+	for _, alg := range []x509.SignatureAlgorithm{x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512} {
+		tpl := &x509.Certificate{SerialNumber: big.NewInt(serial.Add(1)), Subject: pkix.Name{CommonName: "c"},
+			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), SignatureAlgorithm: alg}
+		der, err := x509.CreateCertificate(rand.Reader, tpl, parent.cert, newKey(t, kP384).Public(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.SignatureAlgorithm != alg || !signedByP256(c) {
+			t.Errorf("%v: signedByP256 = false", alg)
+		}
+	}
+}
+
+// zcrypto hands over raw certificates. If the server certificate can't be
+// parsed there is no chain: the next one must not stand in for it.
+func TestParseChain(t *testing.T) {
+	root := issue(t, "P-384 root", kP384, nil, true)
+	inter := issue(t, "P-256 CA", kP256, root, true)
+	leaf := issue(t, "www.example.com", kP384, inter, false)
+	bad := []byte{0x30, 0x03, 0x02, 0x01, 0x00}
+	if got := parseChain([][]byte{bad, inter.cert.Raw}); got != nil {
+		t.Errorf("unparsable server certificate: got %d certificates, want none", len(got))
+	}
+	got := parseChain([][]byte{leaf.cert.Raw, bad, inter.cert.Raw})
+	if len(got) != 2 || !got[0].Equal(leaf.cert) || !got[1].Equal(inter.cert) {
+		t.Errorf("got %d certificates, want the server certificate and the intermediate", len(got))
+	}
+	if parseChain(nil) != nil {
+		t.Error("parseChain(nil) != nil")
+	}
+}
+
+// A chain seen only through the zcrypto engine (a TLS 1.2 server that
+// signs only with SHA-1) is checked like any other.
+func TestProbeRecordsCertKeysFromZcrypto(t *testing.T) {
+	r := probeAddr(t, fx.SHA1OnlyTLS12Server(t, fx.ChainCert(t, elliptic.P256(), elliptic.P384())))
+	checkStatus(t, r, model.StatusOK)
+	if r.TLS.ConfirmedBy["1.2"] != "zcrypto" || r.TLS.Versions["1.3"] != model.No {
+		t.Fatalf("not a zcrypto-only endpoint: versions %v, confirmed by %v", r.TLS.Versions, r.TLS.ConfirmedBy)
+	}
+	if r.CertKeys.CA != model.CAKeyIssuing {
+		t.Errorf("CertKeys = %+v, want CA %v", r.CertKeys, model.CAKeyIssuing)
+	}
 }

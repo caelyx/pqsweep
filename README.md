@@ -15,7 +15,7 @@ A scan of real names looks like this:
 
 ```text
 HOST                  RESULT
-shop.example.com      GOOD         PQ preferred (X25519MLKEM768); classical also accepted · issuing CA key is ECDSA P-256: Chrome distrusts it from 15 Mar 2027 — get a replacement certificate
+shop.example.com      GOOD         PQ preferred (X25519MLKEM768); classical also accepted · issuing CA key is ECDSA P-256: Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate
 www.example.com       GOOD         PQ preferred (X25519MLKEM768); classical also accepted
 api.example.com:8443  RECONFIGURE  PQ supported (SecP256r1MLKEM768) but browser-like clients get X25519 — enable or prefer X25519MLKEM768
 legacy.example.com    UPGRADE      Max TLS 1.2, so PQ is impossible — upgrade to a TLS 1.3 stack with PQ support · TLS 1.0/1.1 enabled
@@ -23,7 +23,7 @@ legacy.example.com    UPGRADE      Max TLS 1.2, so PQ is impossible — upgrade 
 old.example.com       NOT_ASSESSED timeout: no TCP connection
 
 Summary: 2 GOOD · 1 RECONFIGURE · 2 UPGRADE · 1 NOT_ASSESSED (1 timeout)   (6 endpoints, 41 s)
-1 endpoint chains to an ECDSA P-256 CA key (Chrome distrust planned 15 Mar 2027)
+1 endpoint has an ECDSA P-256 CA key in its certificate chain (Chrome distrust planned 15 Mar 2027)
 pqsweep assesses TLS key exchange only. Certificates are checked only for ECDSA P-256 keys (Chrome's planned 2027 CA distrust); signatures, data at rest and other protocols are not assessed.
 ```
 
@@ -59,14 +59,14 @@ The CSV and JSON Lines also record the factual classification behind each verdic
 ## What a result does and doesn't tell you
 
 - **Key exchange only.** A verdict is about the TLS key exchange an endpoint negotiates. Certificates are checked only for ECDSA P-256 keys (next point); signatures, data at rest and other protocols are not assessed. `GOOD` means a browser-like client negotiated a hybrid PQ key-exchange group in this handshake, or the endpoint accepts only PQ key exchange. A client that doesn't offer a PQ group still gets classical key exchange from a `PQ_PREFERRED` endpoint.
-- **One certificate check: ECDSA P-256 keys.** Chrome has announced that from 15 March 2027 it intends to stop trusting CA keys that use ECDSA P-256, and to show a full-page warning for sites whose certificates chain to one. `pqsweep` adds a note to the reason when the chain the endpoint served has such a key. The note never changes the verdict. Certificates are not validated, and nothing is fetched. The notes, strongest first (only the strongest is given):
+- **One certificate check: ECDSA P-256 keys.** Chrome has announced that from 15 March 2027 it intends to stop trusting CA keys that use ECDSA P-256, and to show a full-page warning for sites whose certificates chain to one. `pqsweep` adds a note to the reason when the chain the endpoint served has such a key. The note never changes the verdict, and only assessed endpoints get one (not `NOT_ASSESSED`). Certificates are not validated, and nothing is fetched. The notes, strongest first (only the strongest is given):
   - `issuing CA key is ECDSA P-256` — the CA that issued the server certificate has a P-256 key. Every path Chrome could build goes through that key, so the certificate needs replacing.
   - `issuing CA key looks ECDSA P-256 (inferred)` — the server didn't send its issuing CA's certificate, and the server certificate's signature shows a P-256 key made it.
   - `chain has an ECDSA P-256 CA key` — a CA higher up the served chain has a P-256 key. Chrome builds its own path, which may avoid that CA (through a cross-signed certificate, for example), so it *may* distrust the site.
   - `root CA key looks ECDSA P-256 (inferred)` — the key above the topmost certificate sent, usually the root's, looks P-256 from its signature. The same "may" applies.
   - Separately, `server key is ECDSA P-256 (not distrusted; migration advised)`: Chrome encourages moving the server's own key off P-256, but doesn't distrust it.
 
-  The table counts the endpoints with a P-256 CA key under its summary, and `--fail-on p256-ca` turns them into exit status 2. The announcement doesn't say how locally installed or enterprise roots will be treated, and `pqsweep` doesn't know.
+  Under its summary, the table counts the endpoints with a CA note, and `--fail-on p256-ca` turns any of them into exit status 2: the notes, the count and `--fail-on` cover the same endpoints. The announcement doesn't say how locally installed or enterprise roots will be treated, and `pqsweep` doesn't know.
 - **The endpoint assessed is whatever terminates TLS at that address.** That may be a CDN edge, a load balancer or a TLS-inspecting proxy, and it may differ from the origin server. Behind a CDN, the verdict describes the connection from clients to the edge; the connection from the edge to the origin isn't seen. On a network that inspects TLS, every endpoint can report the inspecting device's key exchange. If a whole sweep comes back with one identical verdict, check from another network.
 - **`inconclusive` and `NOT_ASSESSED` mean not established.** They don't mean "no", and they don't mean the endpoint is fine. A probe is `inconclusive` when it timed out or its connection was closed without a TLS alert. An endpoint is `NOT_ASSESSED` when it couldn't be reached, didn't speak TLS, was out of scope, or its PQ probes didn't complete. `--fail-on` is never met by either.
 - **How far the results have been checked.** `pqsweep` has been compared with an independent tool (`testssl.sh`) on only 2 endpoints: one `GOOD` endpoint, where the TLS versions and groups agreed, and one where neither tool could complete a TLS handshake. Every `no`, and every RECONFIGURE and UPGRADE path, has been exercised only against test servers built on Go's own TLS stack and on zcrypto. How other TLS stacks answer an offer they don't support hasn't been checked, so results against them are less well validated. Confirm a surprising verdict with a second tool.
@@ -300,14 +300,14 @@ The fields, in the order they are written. Every record has every key; a value t
     "subject_cn": "demo.test",
     "sans": ["demo.test"],
     "not_after": "2026-12-06T13:31:41Z",
-    "public_key_alg": "ECDSA-P256",
-    "signature_alg": "ECDSA-SHA256"
+    "public_key_alg": "ECDSA-P384",
+    "signature_alg": "ECDSA-SHA384"
   },
   "assessment": {
     "classification": "PQ_PREFERRED",
     "tier": "GOOD",
     "tier_rank": 1,
-    "reason": "PQ preferred (X25519MLKEM768); classical also accepted · server key is ECDSA P-256 (not distrusted; migration advised)"
+    "reason": "PQ preferred (X25519MLKEM768); classical also accepted"
   },
   "probes": 9,
   "duration_ms": 85,
@@ -379,7 +379,7 @@ pqsweep -f targets.txt | jq -r 'select(.assessment.reason | contains("CA key")) 
 | `--sort ORDER` | `best` | Table and CSV order: `best` or `worst` first |
 | `--show-unassessed` | | When enumerating, also show endpoints that couldn't be assessed in the table |
 | `--colour MODE` | `auto` | `auto`, `always` or `never`; `NO_COLOR` is respected. `--color` works too |
-| `--fail-on CONDITIONS` | | Exit 2 if any endpoint meets one of these, comma-separated: `amber` or `reconfigure` (RECONFIGURE or worse), `red` or `upgrade` (UPGRADE), `legacy` (TLS 1.0/1.1 enabled), `p256-ca` (the served chain has an ECDSA P-256 CA key, which Chrome plans to distrust). A condition is never met by an endpoint that couldn't be assessed, or by an inconclusive check |
+| `--fail-on CONDITIONS` | | Exit 2 if any endpoint meets one of these, comma-separated: `amber` or `reconfigure` (RECONFIGURE or worse), `red` or `upgrade` (UPGRADE), `legacy` (TLS 1.0/1.1 enabled), `p256-ca` (the certificate chain has, or for its root looks to have, an ECDSA P-256 CA key, which Chrome plans to distrust). A condition is never met by an endpoint that couldn't be assessed, or by an inconclusive check |
 | `--no-progress` | | Don't show the progress bar and running results |
 | `-q`, `--quiet` | | Only report errors on standard error |
 | `-v`, `--verbose` | | Explain each endpoint that couldn't be assessed (not with `-q`) |
@@ -424,7 +424,7 @@ No application data is sent. Certificates are recorded, not validated.
 - an RSA or Ed25519 signature isn't P-256;
 - an ECDSA signature is two numbers, r and s, each smaller than the order of the signer's curve. A P-256 signature always fits in 256 bits. For a P-384 signer, the chance that both fit in 256 bits is about 2^-256. So a signature whose r and s both fit in 256 bits was made with a 256-bit curve, which in the public web PKI means P-256.
 
-A self-signed server certificate has no CA, so it gets no CA note.
+A self-signed server certificate has no CA, so it gets no CA note. Signatures made with SHA-1 or MD5, which Go's certificate library won't check, are checked here, so a CA certificate that merely has the issuer's name isn't taken for the issuer. Only the first 16 certificates sent are looked at, which keeps the work small whatever a server sends.
 
 ## Performance and large sweeps
 
@@ -459,7 +459,7 @@ A large sweep spreads across many addresses, so `--per-host` and `--parallel-pro
 ## Known limitations
 
 - **Key exchange only:** PQ certificates and signatures (ML-DSA) aren't assessed. The certificate's algorithms are recorded in the JSON Lines, and its chain is checked for ECDSA P-256 keys, nothing more.
-- **The ECDSA P-256 check sees one handshake's chain:** a server with both an RSA and an ECDSA certificate picks one from what the client offers. `pqsweep`'s browser-like offer is close to Chrome's, but which certificate Chrome gets from every server stack hasn't been checked. Probes without SNI (address targets) may get a default certificate that real visitors never see, and behind a CDN or a TLS-inspecting proxy the chain is the edge's or the proxy's. Chrome builds its own certificate path, which is why a P-256 key above the issuing CA gets only a "may". How Chrome will treat locally installed or enterprise roots wasn't announced. The check has been tested only against chains made in its own tests; see [What a result tells you](#what-a-result-does-and-doesnt-tell-you).
+- **The ECDSA P-256 check sees one handshake's chain:** a server with both an RSA and an ECDSA certificate picks one from what the client offers. `pqsweep`'s browser-like offer is close to Chrome's, but which certificate Chrome gets from every server stack hasn't been checked. Probes without SNI (address targets) may get a default certificate that real visitors never see, and behind a CDN or a TLS-inspecting proxy the chain is the edge's or the proxy's. Chrome builds its own certificate path, which is why a P-256 key above the issuing CA gets only a "may". How Chrome will treat locally installed or enterprise roots wasn't announced. In a private PKI, an inferred key on another 256-bit curve (such as brainpoolP256r1) would also be reported as P-256. The check has been tested only against chains made in its own tests; see [What a result tells you](#what-a-result-does-and-doesnt-tell-you).
 - **Probes are run from outside the system:** `UPGRADE` for TLS 1.3 without PQ can't distinguish "software too old" from "PQ disabled in a capable stack".
 - **`GOOD` describes this handshake path only:** a browser-like client got PQ on it. Other clients and other load-balancer members may differ. `--all-ips` probes every resolved address.
 - **PQ-only servers:** a server that accepts only pure ML-KEM is `GOOD`, but today's browsers can't connect to it. The reason text says so.

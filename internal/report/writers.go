@@ -229,7 +229,7 @@ func (t *tableWriter) Flush(fin Finish) error {
 	}
 	p256CA := 0 // every result, shown or not, as in the summary
 	for _, r := range t.rs {
-		if r.CertKeys.CA != model.CAKeyNone {
+		if assess.HasP256CA(r) {
 			p256CA++
 		}
 	}

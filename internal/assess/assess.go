@@ -238,7 +238,9 @@ func Assess(r model.Result) model.Assessment {
 		if r.Flags.MTLSRequired == model.Yes {
 			reason += " · client certificate required"
 		}
-		reason += certKeyNotes(r.CertKeys)
+		if tier != model.TierNotAssessed { // as for the count and --fail-on (HasP256CA)
+			reason += certKeyNotes(r.CertKeys)
+		}
 		a := verdict(row.class, tier, reason)
 		if tier == model.TierNotAssessed {
 			a.Cause = causeInconclusive // the only unassessed row of the table
@@ -293,6 +295,14 @@ func (f FailOn) Triggered(r model.Result) bool {
 	return (f.amber && (t == model.TierReconfigure || t == model.TierUpgrade)) ||
 		(f.red && t == model.TierUpgrade) ||
 		(f.legacy && r.Flags.LegacyTLS == model.Yes) ||
-		// Like the other conditions, never met by an unassessed endpoint.
-		(f.p256CA && r.CertKeys.CA != model.CAKeyNone && t != model.TierNotAssessed)
+		(f.p256CA && HasP256CA(r))
+}
+
+// HasP256CA reports whether r is an assessed endpoint whose served chain
+// shows an ECDSA P-256 CA key: one with a CA note in its reason. The
+// table's count and --fail-on p256-ca use it, so they cover the same
+// endpoints as the notes. Like every condition, it is never met by an
+// endpoint that wasn't assessed.
+func HasP256CA(r model.Result) bool {
+	return r.Status == model.StatusOK && r.Assessment.Tier != model.TierNotAssessed && r.CertKeys.CA != model.CAKeyNone
 }

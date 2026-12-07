@@ -249,7 +249,7 @@ func TestP256CAChainGetsTheNoteAndKeepsItsVerdict(t *testing.T) {
 		cert tls.Certificate
 		note string // "" means no P-256 note at all
 	}{
-		{"P-256 intermediate", fx.ChainCert(t, elliptic.P256(), elliptic.P384()), "issuing CA key is ECDSA P-256: Chrome distrusts it from 15 Mar 2027 — get a replacement certificate"},
+		{"P-256 intermediate", fx.ChainCert(t, elliptic.P256(), elliptic.P384()), "issuing CA key is ECDSA P-256: Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate"},
 		{"P-256 root, not served", fx.ChainCert(t, elliptic.P384(), elliptic.P256()), "root CA key looks ECDSA P-256 (inferred): Chrome may distrust from 15 Mar 2027"},
 		{"P-384 throughout", fx.ChainCert(t, elliptic.P384(), elliptic.P384()), ""},
 	}

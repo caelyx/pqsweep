@@ -63,8 +63,8 @@ const ChromeP256Distrust = "15 Mar 2027"
 // could build goes through that key; one higher up is a "may", because
 // Chrome might build a path that avoids it.
 var caKeyNote = map[model.CAKeyFinding]string{
-	model.CAKeyIssuing:         "issuing CA key is ECDSA P-256: Chrome distrusts it from " + ChromeP256Distrust + " — get a replacement certificate",
-	model.CAKeyIssuingInferred: "issuing CA key looks ECDSA P-256 (inferred): Chrome distrusts it from " + ChromeP256Distrust + " — get a replacement certificate",
+	model.CAKeyIssuing:         "issuing CA key is ECDSA P-256: Chrome plans to distrust it from " + ChromeP256Distrust + " — get a replacement certificate",
+	model.CAKeyIssuingInferred: "issuing CA key looks ECDSA P-256 (inferred): Chrome plans to distrust it from " + ChromeP256Distrust + " — get a replacement certificate",
 	model.CAKeyHigher:          "chain has an ECDSA P-256 CA key: Chrome may distrust from " + ChromeP256Distrust,
 	model.CAKeyRootInferred:    "root CA key looks ECDSA P-256 (inferred): Chrome may distrust from " + ChromeP256Distrust,
 }
@@ -86,14 +86,14 @@ func certKeyNotes(k model.CertKeys) string {
 	return s
 }
 
-// P256CASummary is the table's note on how many endpoints have an ECDSA
-// P-256 CA key in their served chain; empty when none do.
+// P256CASummary is the table's note on how many assessed endpoints have
+// an ECDSA P-256 CA key in their chain (HasP256CA); empty when none do.
 func P256CASummary(n int) string {
 	switch n {
 	case 0:
 		return ""
 	case 1:
-		return "1 endpoint chains to an ECDSA P-256 CA key (Chrome distrust planned " + ChromeP256Distrust + ")"
+		return "1 endpoint has an ECDSA P-256 CA key in its certificate chain (Chrome distrust planned " + ChromeP256Distrust + ")"
 	}
-	return fmt.Sprintf("%d endpoints chain to an ECDSA P-256 CA key (Chrome distrust planned %s)", n, ChromeP256Distrust)
+	return fmt.Sprintf("%d endpoints have an ECDSA P-256 CA key in their certificate chain (Chrome distrust planned %s)", n, ChromeP256Distrust)
 }

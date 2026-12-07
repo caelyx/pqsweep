@@ -369,8 +369,8 @@ func TestFailOn(t *testing.T) {
 // one CA note is given, and the server-key note follows it.
 func TestCertKeyNotes(t *testing.T) {
 	const (
-		issuing         = " · issuing CA key is ECDSA P-256: Chrome distrusts it from 15 Mar 2027 — get a replacement certificate"
-		issuingInferred = " · issuing CA key looks ECDSA P-256 (inferred): Chrome distrusts it from 15 Mar 2027 — get a replacement certificate"
+		issuing         = " · issuing CA key is ECDSA P-256: Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate"
+		issuingInferred = " · issuing CA key looks ECDSA P-256 (inferred): Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate"
 		higher          = " · chain has an ECDSA P-256 CA key: Chrome may distrust from 15 Mar 2027"
 		rootInferred    = " · root CA key looks ECDSA P-256 (inferred): Chrome may distrust from 15 Mar 2027"
 		leaf            = " · server key is ECDSA P-256 (not distrusted; migration advised)"
@@ -414,18 +414,43 @@ func equalClass(a, b *model.Classification) bool {
 	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
-// An endpoint that wasn't assessed gets no certificate notes: its reason
-// is about why it wasn't.
-func TestCertKeyNotesNotOnUnreachableEndpoints(t *testing.T) {
-	r := model.Result{Status: model.StatusTimeout, CertKeys: model.CertKeys{CA: model.CAKeyIssuing, LeafP256: true}}
-	if a := Assess(r); strings.Contains(a.Reason, "P-256") {
-		t.Errorf("reason = %q; want no certificate note", a.Reason)
+// An endpoint that wasn't assessed gets no certificate notes, whether it
+// was unreachable or its PQ probes were inconclusive: its reason is about
+// why it wasn't assessed. The notes, the table's count and --fail-on all
+// cover the same endpoints.
+func TestCertKeyNotesNotOnUnassessedEndpoints(t *testing.T) {
+	keys := model.CertKeys{CA: model.CAKeyIssuing, LeafP256: true}
+	unreachable := model.Result{Status: model.StatusTimeout, CertKeys: keys}
+	inconclusive := build(spec{defaultGroup: "X25519", groups: map[string]model.TriState{"SecP256r1MLKEM768": inc}, classical: yes, v13: yes})
+	inconclusive.CertKeys = keys
+	for name, r := range map[string]model.Result{"unreachable": unreachable, "inconclusive": inconclusive} {
+		a := Assess(r)
+		if a.Tier != model.TierNotAssessed {
+			t.Fatalf("%s: tier %s, want NOT_ASSESSED", name, a.Tier)
+		}
+		if strings.Contains(a.Reason, "P-256") {
+			t.Errorf("%s: reason = %q; want no certificate note", name, a.Reason)
+		}
+		r.Assessment = a
+		if HasP256CA(r) {
+			t.Errorf("%s: HasP256CA = true for an unassessed endpoint", name)
+		}
+	}
+	assessed := build(spec{defaultGroup: "X25519MLKEM768", groups: map[string]model.TriState{"X25519MLKEM768": yes}, classical: yes, v13: yes})
+	assessed.CertKeys = keys
+	assessed.Assessment = Assess(assessed)
+	if !HasP256CA(assessed) {
+		t.Error("HasP256CA = false for an assessed endpoint with a P-256 issuing CA")
+	}
+	assessed.CertKeys = model.CertKeys{LeafP256: true}
+	if HasP256CA(assessed) {
+		t.Error("HasP256CA = true for a P-256 server key alone")
 	}
 }
 
 func TestFailOnP256CA(t *testing.T) {
 	withCA := func(tier model.Tier, f model.CAKeyFinding) model.Result {
-		return model.Result{Assessment: model.Assessment{Tier: tier}, CertKeys: model.CertKeys{CA: f}}
+		return model.Result{Status: model.StatusOK, Assessment: model.Assessment{Tier: tier}, CertKeys: model.CertKeys{CA: f}}
 	}
 	cases := []struct {
 		spec string
@@ -437,7 +462,7 @@ func TestFailOnP256CA(t *testing.T) {
 		{"p256-ca", withCA(model.TierUpgrade, model.CAKeyHigher), true},
 		{"p256-ca", withCA(model.TierReconfigure, model.CAKeyRootInferred), true},
 		{"p256-ca", withCA(model.TierGood, model.CAKeyNone), false},
-		{"p256-ca", model.Result{Assessment: model.Assessment{Tier: model.TierGood}, CertKeys: model.CertKeys{LeafP256: true}}, false},
+		{"p256-ca", model.Result{Status: model.StatusOK, Assessment: model.Assessment{Tier: model.TierGood}, CertKeys: model.CertKeys{LeafP256: true}}, false},
 		{"p256-ca", withCA(model.TierNotAssessed, model.CAKeyIssuing), false}, // never met by an unassessed endpoint
 		{"red", withCA(model.TierGood, model.CAKeyIssuing), false},
 		{"red,p256-ca", withCA(model.TierGood, model.CAKeyIssuing), true},
@@ -463,8 +488,8 @@ func TestFailOnP256CA(t *testing.T) {
 func TestP256CASummary(t *testing.T) {
 	for n, want := range map[int]string{
 		0: "",
-		1: "1 endpoint chains to an ECDSA P-256 CA key (Chrome distrust planned 15 Mar 2027)",
-		3: "3 endpoints chain to an ECDSA P-256 CA key (Chrome distrust planned 15 Mar 2027)",
+		1: "1 endpoint has an ECDSA P-256 CA key in its certificate chain (Chrome distrust planned 15 Mar 2027)",
+		3: "3 endpoints have an ECDSA P-256 CA key in their certificate chain (Chrome distrust planned 15 Mar 2027)",
 	} {
 		if got := P256CASummary(n); got != want {
 			t.Errorf("P256CASummary(%d) = %q, want %q", n, got, want)

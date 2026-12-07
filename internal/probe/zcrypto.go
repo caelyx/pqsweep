@@ -44,11 +44,11 @@ func (zcryptoEngine) handshake(ctx context.Context, conn net.Conn, a attempt) ou
 	err := c.HandshakeContext(ctx)
 	st := c.ConnectionState()
 	o.version = st.Version
-	for _, zc := range st.PeerCertificates {
-		if cert, perr := x509.ParseCertificate(zc.Raw); perr == nil {
-			o.certs = append(o.certs, cert)
-		}
+	raws := make([][]byte, len(st.PeerCertificates))
+	for i, zc := range st.PeerCertificates {
+		raws[i] = zc.Raw
 	}
+	o.certs = parseChain(raws)
 	if err != nil {
 		o.err = err
 		o.fail, o.alert = classify(err, zRemoteAlert, isZRecordHeaderError)
@@ -105,4 +105,25 @@ func zRemoteAlert(err error) (uint8, bool) {
 func isZRecordHeaderError(err error) bool {
 	var rhe ztls.RecordHeaderError
 	return errors.As(err, &rhe)
+}
+
+// parseChain parses the chain zcrypto received with crypto/x509. A CA
+// certificate it can't parse is left out (the path then stops there). If
+// the server certificate itself can't be parsed there is no chain, so that
+// the next certificate isn't taken for the server's.
+func parseChain(raws [][]byte) []*x509.Certificate {
+	if len(raws) == 0 {
+		return nil
+	}
+	leaf, err := x509.ParseCertificate(raws[0])
+	if err != nil {
+		return nil
+	}
+	out := []*x509.Certificate{leaf}
+	for _, raw := range raws[1:] {
+		if cert, err := x509.ParseCertificate(raw); err == nil {
+			out = append(out, cert)
+		}
+	}
+	return out
 }

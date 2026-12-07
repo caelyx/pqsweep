@@ -87,7 +87,7 @@ func TestReadmeSaysWhatAResultDoesAndDoesNotTellYou(t *testing.T) {
 	for what, want := range map[string]string{
 		"key exchange only":             `(?i)key exchange only`,
 		"the one certificate check":     `(?i)certificates are checked only for ECDSA P-256`,
-		"signatures not assessed":       `(?i)signatures`,
+		"signatures not assessed":       `signatures, data at rest and other protocols are not assessed`,
 		"data at rest":                  `data at rest`,
 		"whatever terminates TLS":       `terminates TLS`,
 		"CDN edge":                      `CDN edge`,

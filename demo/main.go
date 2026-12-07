@@ -113,7 +113,9 @@ func serve(ln net.Listener, cfg *tls.Config, delay time.Duration) {
 }
 
 func selfSigned() (tls.Certificate, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	// P-384, not P-256: a P-256 key would add pqsweep's server-key note
+	// to every row, and the demo is about key exchange.
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, err
 	}

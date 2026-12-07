@@ -190,6 +190,19 @@ func SHA1OnlyServer(t testing.TB) string {
 	return zServe(t, cfg)
 }
 
+// SHA1OnlyTLS12Server is a zcrypto TLS 1.2-only server that serves cert's
+// chain and signs only with SHA-1, so only pqsweep's zcrypto probe
+// completes a handshake with it. cert's key must be ECDSA.
+func SHA1OnlyTLS12Server(t testing.TB, cert tls.Certificate) string {
+	t.Helper()
+	return zServe(t, &ztls.Config{
+		Certificates: []ztls.Certificate{{Certificate: cert.Certificate, PrivateKey: cert.PrivateKey,
+			SupportedSignatureAlgorithms: []ztls.SignatureScheme{ztls.ECDSAWithSHA1}}},
+		MinVersion: ztls.VersionTLS12,
+		MaxVersion: ztls.VersionTLS12,
+	})
+}
+
 // DHEOnlyServer is a zcrypto TLS 1.2 server that accepts only finite-field
 // DHE cipher suites (RSA certificate). No pqsweep probe offers one.
 func DHEOnlyServer(t testing.TB) string {

@@ -2,7 +2,11 @@ package probe
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
+	_ "crypto/md5" // registers MD5 for old signatures
+	"crypto/rsa"
+	_ "crypto/sha1"
 	"crypto/x509"
 	"encoding/asn1"
 	"errors"
@@ -26,6 +30,10 @@ func certKeys(chain []*x509.Certificate) model.CertKeys {
 	if len(chain) == 0 {
 		return ck
 	}
+	// A real chain has a handful of certificates. A hostile one can have
+	// hundreds with one name, and the walk costs up to one signature
+	// check per pair: only the first few are looked at.
+	chain = chain[:min(len(chain), maxChainCerts)]
 	leaf := chain[0]
 	ck.LeafP256 = isP256(leaf.PublicKey)
 	if selfSigned(leaf) {
@@ -64,6 +72,13 @@ func certKeys(chain []*x509.Certificate) model.CertKeys {
 	}
 }
 
+// maxChainCerts is the most served certificates certKeys looks at,
+// server certificate included. It bounds the walk to about 120 signature
+// checks. Leaving later certificates out can't make a finding stronger:
+// the walk then stops early, and what it infers from the last signature
+// it reached is still about the key that made that signature.
+const maxChainCerts = 16
+
 // issuerIndex returns the index of the unused certificate in chain that
 // issued c, or -1: a CA certificate whose subject is c's issuer and whose
 // key verifies c's signature.
@@ -73,7 +88,7 @@ func issuerIndex(chain []*x509.Certificate, used []bool, c *x509.Certificate) in
 			continue
 		}
 		// CheckSignatureFrom also refuses a parent that isn't a CA.
-		if verified(c.CheckSignatureFrom(cand)) {
+		if verified(c, cand.PublicKey, c.CheckSignatureFrom(cand)) {
 			return i
 		}
 	}
@@ -84,15 +99,41 @@ func issuerIndex(chain []*x509.Certificate, used []bool, c *x509.Certificate) in
 // verifies its signature.
 func selfSigned(c *x509.Certificate) bool {
 	return bytes.Equal(c.RawSubject, c.RawIssuer) &&
-		verified(c.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature))
+		verified(c, c.PublicKey, c.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature))
 }
 
-// verified accepts a signature check that passed, or one crypto/x509
-// declined only because the algorithm is insecure (SHA-1): the names
-// already match, and this is an inventory, not validation.
-func verified(err error) bool {
+// verified reports whether pub made c's signature, given the result of
+// crypto/x509's check. crypto/x509 declines SHA-1 and MD5 signatures
+// without looking at them; old chains still have them, so those are
+// checked here. Without that, any CA with the right name would pass for
+// the issuer.
+func verified(c *x509.Certificate, pub any, err error) bool {
+	if err == nil {
+		return true
+	}
 	var insecure x509.InsecureAlgorithmError
-	return err == nil || errors.As(err, &insecure)
+	if !errors.As(err, &insecure) {
+		return false
+	}
+	var h crypto.Hash
+	switch c.SignatureAlgorithm {
+	case x509.SHA1WithRSA, x509.ECDSAWithSHA1:
+		h = crypto.SHA1
+	case x509.MD5WithRSA:
+		h = crypto.MD5
+	default:
+		return false
+	}
+	d := h.New()
+	d.Write(c.RawTBSCertificate)
+	digest := d.Sum(nil)
+	switch k := pub.(type) {
+	case *rsa.PublicKey:
+		return c.SignatureAlgorithm != x509.ECDSAWithSHA1 && rsa.VerifyPKCS1v15(k, h, digest, c.Signature) == nil
+	case *ecdsa.PublicKey:
+		return c.SignatureAlgorithm == x509.ECDSAWithSHA1 && ecdsa.VerifyASN1(k, digest, c.Signature)
+	}
+	return false
 }
 
 func isP256(pub any) bool {

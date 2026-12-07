@@ -546,12 +546,18 @@ func TestSummaryCountsP256CAChains(t *testing.T) {
 		r.CertKeys = k
 		return r
 	}
+	// Counted like --fail-on p256-ca: unassessed endpoints aren't, even
+	// with a chain recorded before an interruption.
+	interrupted := withKeys("e.example.com", model.TierNotAssessed, model.CertKeys{CA: model.CAKeyIssuing})
+	interrupted.Status = model.StatusError
 	var buf bytes.Buffer
 	w := NewTable(&buf, TableOptions{})
 	w.Write(withKeys("a.example.com", model.TierGood, model.CertKeys{CA: model.CAKeyIssuing}))
 	w.Write(withKeys("b.example.com", model.TierUpgrade, model.CertKeys{CA: model.CAKeyRootInferred}))
 	w.Write(withKeys("c.example.com", model.TierGood, model.CertKeys{LeafP256: true})) // server key only: not counted
 	w.Write(withKeys("d.example.com", model.TierGood, model.CertKeys{}))
+	w.Write(interrupted)
+	w.Write(withKeys("f.example.com", model.TierNotAssessed, model.CertKeys{CA: model.CAKeyHigher})) // inconclusive
 	w.Flush(Finish{Elapsed: time.Second})
 	want := "\n" + assess.P256CASummary(2) + "\n" + assess.Caveat + "\n"
 	if !strings.HasSuffix(buf.String(), want) {
