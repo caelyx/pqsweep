@@ -86,7 +86,8 @@ func TestReadmeSaysWhatAResultDoesAndDoesNotTellYou(t *testing.T) {
 	flat := regexp.MustCompile(`\s+`).ReplaceAllString(section, " ")
 	for what, want := range map[string]string{
 		"key exchange only":             `(?i)key exchange only`,
-		"certificates and signatures":   `(?i)certificates and signatures`,
+		"the one certificate check":     `(?i)certificates are checked only for ECDSA P-256`,
+		"signatures not assessed":       `(?i)signatures`,
 		"data at rest":                  `data at rest`,
 		"whatever terminates TLS":       `terminates TLS`,
 		"CDN edge":                      `CDN edge`,
@@ -187,5 +188,32 @@ func TestReadmeJSONLinesFieldTableMatchesTheModel(t *testing.T) {
 	}
 	if !strings.Contains(jsonl, "`"+model.SchemaVersion+"`") {
 		t.Errorf("README's JSON Lines section doesn't name the schema %s", model.SchemaVersion)
+	}
+}
+
+// The README says what the ECDSA P-256 CA check does and doesn't
+// establish, and how, and the help and README list --fail-on p256-ca.
+func TestReadmeExplainsTheP256Check(t *testing.T) {
+	for heading, wants := range map[string][]string{
+		"What a result does and doesn't tell you": {`ECDSA P-256`, `15 March 2027`, `inferred`, `builds its own path`, `(?i)not validated`, `never changes the verdict`},
+		"How it works":      {`256 bits`, `\br\b and \bs\b`, `served chain`},
+		"Known limitations": {`P-256`, `one handshake`, `enterprise`},
+		"Flags":             {"`p256-ca`"},
+		"Exit status":       {"`p256-ca`"},
+		"Output":            {"`assessment.reason`", `ECDSA P-256`, `contains\("CA key"\)`},
+	} {
+		section := regexp.MustCompile(`\s+`).ReplaceAllString(readmeSection(t, heading), " ")
+		for _, want := range wants {
+			if !regexp.MustCompile(want).MatchString(section) {
+				t.Errorf("README %q section has no match for %s", heading, want)
+			}
+		}
+	}
+	fs, _, err := parseFlags(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage := fs.Lookup("fail-on").Usage; !strings.Contains(usage, "p256-ca") {
+		t.Errorf("--fail-on help doesn't list p256-ca:\n%s", usage)
 	}
 }

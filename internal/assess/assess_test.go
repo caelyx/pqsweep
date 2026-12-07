@@ -471,3 +471,19 @@ func TestP256CASummary(t *testing.T) {
 		}
 	}
 }
+
+// The README tells people to find the CA notes in JSON Lines by the words
+// "CA key": every CA note has them, and the server-key note doesn't.
+func TestCANotesAndOnlyThemSayCAKey(t *testing.T) {
+	for f, n := range caKeyNote {
+		if !strings.Contains(n, "CA key") {
+			t.Errorf("%v note %q lacks \"CA key\"", f, n)
+		}
+	}
+	if len(caKeyNote) != 4 {
+		t.Errorf("%d CA notes, want 4", len(caKeyNote))
+	}
+	if strings.Contains(leafKeyNote, "CA key") {
+		t.Errorf("server-key note %q says \"CA key\"", leafKeyNote)
+	}
+}

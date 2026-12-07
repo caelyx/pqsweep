@@ -15,17 +15,19 @@ A scan of real names looks like this:
 
 ```text
 HOST                  RESULT
+shop.example.com      GOOD         PQ preferred (X25519MLKEM768); classical also accepted · issuing CA key is ECDSA P-256: Chrome distrusts it from 15 Mar 2027 — get a replacement certificate
 www.example.com       GOOD         PQ preferred (X25519MLKEM768); classical also accepted
 api.example.com:8443  RECONFIGURE  PQ supported (SecP256r1MLKEM768) but browser-like clients get X25519 — enable or prefer X25519MLKEM768
 legacy.example.com    UPGRADE      Max TLS 1.2, so PQ is impossible — upgrade to a TLS 1.3 stack with PQ support · TLS 1.0/1.1 enabled
 203.0.113.25          UPGRADE      TLS 1.3 without PQ groups — enable X25519MLKEM768, or upgrade if it isn't supported
 old.example.com       NOT_ASSESSED timeout: no TCP connection
 
-Summary: 1 GOOD · 1 RECONFIGURE · 2 UPGRADE · 1 NOT_ASSESSED (1 timeout)   (5 endpoints, 41 s)
-pqsweep assesses TLS key exchange only; certificates and signatures, data at rest and other protocols are not assessed.
+Summary: 2 GOOD · 1 RECONFIGURE · 2 UPGRADE · 1 NOT_ASSESSED (1 timeout)   (6 endpoints, 41 s)
+1 endpoint chains to an ECDSA P-256 CA key (Chrome distrust planned 15 Mar 2027)
+pqsweep assesses TLS key exchange only. Certificates are checked only for ECDSA P-256 keys (Chrome's planned 2027 CA distrust); signatures, data at rest and other protocols are not assessed.
 ```
 
-**Why now:** traffic recorded today can be decrypted once a large quantum computer exists ("harvest now, decrypt later"). A TLS 1.3 connection that negotiates PQ key exchange isn't exposed to that, and current browsers already offer it. `pqsweep` tells you which endpoints negotiate it. It says nothing about certificates, stored data or other protocols: see [What a result does and doesn't tell you](#what-a-result-does-and-doesnt-tell-you).
+**Why now:** traffic recorded today can be decrypted once a large quantum computer exists ("harvest now, decrypt later"). A TLS 1.3 connection that negotiates PQ key exchange isn't exposed to that, and current browsers already offer it. `pqsweep` tells you which endpoints negotiate it. It also notes certificate chains with an ECDSA P-256 CA key, which Chrome plans to stop trusting from 15 March 2027. Beyond that it says nothing about certificates, and nothing about stored data or other protocols: see [What a result does and doesn't tell you](#what-a-result-does-and-doesnt-tell-you).
 
 **Jump to:** [Verdicts](#verdicts) · [What a result tells you](#what-a-result-does-and-doesnt-tell-you) · [Quick start](#quick-start) · [Install](#install) · [Targets](#targets) · [Scope](#scope-and-authorisation) · [Output](#output) · [CSV](#csv) · [JSON Lines](#json-lines) · [Flags](#flags) · [Exit status](#exit-status) · [How it works](#how-it-works) · [Large sweeps](#performance-and-large-sweeps) · [Limitations](#known-limitations)
 
@@ -40,7 +42,7 @@ pqsweep assesses TLS key exchange only; certificates and signatures, data at res
 
 One name, three places: the **verdict** is the word in the table's RESULT column (the reason follows it), the `tier` column of the CSV and the `assessment.tier` field of the JSON Lines. `tier_rank` is the same thing as a number for sorting: 1, 2, 3, and 9 for `NOT_ASSESSED`. `--fail-on` also accepts the colour names: `amber` for RECONFIGURE or worse, `red` for UPGRADE.
 
-The verdict word is always printed, so the meaning never depends on colour alone. Accepting TLS 1.0 or 1.1 doesn't change the verdict, but it adds `· TLS 1.0/1.1 enabled` to the reason.
+The verdict word is always printed, so the meaning never depends on colour alone. Accepting TLS 1.0 or 1.1 doesn't change the verdict, but it adds `· TLS 1.0/1.1 enabled` to the reason. ECDSA P-256 keys in the certificate chain add notes the same way (see [What a result tells you](#what-a-result-does-and-doesnt-tell-you)).
 
 The CSV and JSON Lines also record the factual classification behind each verdict:
 
@@ -56,7 +58,15 @@ The CSV and JSON Lines also record the factual classification behind each verdic
 
 ## What a result does and doesn't tell you
 
-- **Key exchange only.** A verdict is about the TLS key exchange an endpoint negotiates. Certificates and signatures, data at rest and other protocols are not assessed. `GOOD` means a browser-like client negotiated a hybrid PQ key-exchange group in this handshake, or the endpoint accepts only PQ key exchange. A client that doesn't offer a PQ group still gets classical key exchange from a `PQ_PREFERRED` endpoint.
+- **Key exchange only.** A verdict is about the TLS key exchange an endpoint negotiates. Certificates are checked only for ECDSA P-256 keys (next point); signatures, data at rest and other protocols are not assessed. `GOOD` means a browser-like client negotiated a hybrid PQ key-exchange group in this handshake, or the endpoint accepts only PQ key exchange. A client that doesn't offer a PQ group still gets classical key exchange from a `PQ_PREFERRED` endpoint.
+- **One certificate check: ECDSA P-256 keys.** Chrome has announced that from 15 March 2027 it intends to stop trusting CA keys that use ECDSA P-256, and to show a full-page warning for sites whose certificates chain to one. `pqsweep` adds a note to the reason when the chain the endpoint served has such a key. The note never changes the verdict. Certificates are not validated, and nothing is fetched. The notes, strongest first (only the strongest is given):
+  - `issuing CA key is ECDSA P-256` — the CA that issued the server certificate has a P-256 key. Every path Chrome could build goes through that key, so the certificate needs replacing.
+  - `issuing CA key looks ECDSA P-256 (inferred)` — the server didn't send its issuing CA's certificate, and the server certificate's signature shows a P-256 key made it.
+  - `chain has an ECDSA P-256 CA key` — a CA higher up the served chain has a P-256 key. Chrome builds its own path, which may avoid that CA (through a cross-signed certificate, for example), so it *may* distrust the site.
+  - `root CA key looks ECDSA P-256 (inferred)` — the key above the topmost certificate sent, usually the root's, looks P-256 from its signature. The same "may" applies.
+  - Separately, `server key is ECDSA P-256 (not distrusted; migration advised)`: Chrome encourages moving the server's own key off P-256, but doesn't distrust it.
+
+  The table counts the endpoints with a P-256 CA key under its summary, and `--fail-on p256-ca` turns them into exit status 2. The announcement doesn't say how locally installed or enterprise roots will be treated, and `pqsweep` doesn't know.
 - **The endpoint assessed is whatever terminates TLS at that address.** That may be a CDN edge, a load balancer or a TLS-inspecting proxy, and it may differ from the origin server. Behind a CDN, the verdict describes the connection from clients to the edge; the connection from the edge to the origin isn't seen. On a network that inspects TLS, every endpoint can report the inspecting device's key exchange. If a whole sweep comes back with one identical verdict, check from another network.
 - **`inconclusive` and `NOT_ASSESSED` mean not established.** They don't mean "no", and they don't mean the endpoint is fine. A probe is `inconclusive` when it timed out or its connection was closed without a TLS alert. An endpoint is `NOT_ASSESSED` when it couldn't be reached, didn't speak TLS, was out of scope, or its PQ probes didn't complete. `--fail-on` is never met by either.
 - **How far the results have been checked.** `pqsweep` has been compared with an independent tool (`testssl.sh`) on only 2 endpoints: one `GOOD` endpoint, where the TLS versions and groups agreed, and one where neither tool could complete a TLS handshake. Every `no`, and every RECONFIGURE and UPGRADE path, has been exercised only against test servers built on Go's own TLS stack and on zcrypto. How other TLS stacks answer an offer they don't support hasn't been checked, so results against them are less well validated. Confirm a surprising verdict with a second tool.
@@ -179,7 +189,7 @@ What the columns mean (the JSON Lines fields of the same names mean the same):
 | `tier_rank` | The verdict as a number, for sorting: 1 GOOD, 2 RECONFIGURE, 3 UPGRADE, 9 NOT_ASSESSED |
 | `tier` | The verdict: `GOOD`, `RECONFIGURE`, `UPGRADE` or `NOT_ASSESSED` |
 | `host`, `port`, `ip` | The endpoint: the name if there is one (otherwise the address), the port, and the address probed |
-| `reason` | Why it has that verdict, ending with the next action for RECONFIGURE and UPGRADE |
+| `reason` | Why it has that verdict, ending with the next action for RECONFIGURE and UPGRADE, then any notes, such as an ECDSA P-256 key in the certificate chain |
 | `error` | The failure, when the endpoint couldn't be assessed; or the probes that were inconclusive, and why |
 | `sni` | The server name sent in the handshake; empty for address targets |
 | `classification` | The fact behind the verdict (see [Verdicts](#verdicts)); empty when none applies |
@@ -201,7 +211,7 @@ What the columns mean (the JSON Lines fields of the same names mean the same):
 
 One complete record per endpoint, streamed as results arrive:
 - `"schema": "pqsweep/1"` identifies the format.
-- `assessment.tier` is the verdict, and `assessment.reason` the text the table shows after it.
+- `assessment.tier` is the verdict, and `assessment.reason` the text the table shows after it, notes included. The ECDSA P-256 findings are notes in `assessment.reason`, not fields of their own; the server key's algorithm is also in `cert.public_key_alg`.
 - Every yes/no field is `yes`, `no`, `not_tested` or `inconclusive`, never a bare boolean, so "didn't test" can't be misread as "no".
 - A probe that timed out, or whose connection was closed with no TLS alert, is `inconclusive`, never `no`: something on the path may have closed it. `error` then names those probes and the cause, even when `status` is `ok`.
 
@@ -233,7 +243,7 @@ The fields, in the order they are written. Every record has every key; a value t
 | `flags.large_clienthello_intolerance` | Whether the path drops the larger handshake that PQ key exchange needs |
 | `flags.mtls_required` | Whether the server requires a client certificate |
 | `flags.legacy_tls` | Whether TLS 1.0 or 1.1 is accepted |
-| `cert` | The server's own certificate, recorded but not assessed; `null` if none was seen |
+| `cert` | The server's own certificate, recorded but not validated; `null` if none was seen. Its chain is checked only for ECDSA P-256 keys, and the findings are notes in `assessment.reason` |
 | `cert.subject_cn` | Its subject common name |
 | `cert.sans` | Its subject alternative names. At most 100 are listed; a last entry then says how many more there were |
 | `cert.not_after` | When it expires |
@@ -243,7 +253,7 @@ The fields, in the order they are written. Every record has every key; a value t
 | `assessment.classification` | The fact behind the verdict; `null` when none applies |
 | `assessment.tier` | The verdict: `GOOD`, `RECONFIGURE`, `UPGRADE` or `NOT_ASSESSED` |
 | `assessment.tier_rank` | The verdict as a number, for sorting: 1, 2, 3 or 9 |
-| `assessment.reason` | Why it has that verdict, ending with the next action for RECONFIGURE and UPGRADE |
+| `assessment.reason` | Why it has that verdict, ending with the next action for RECONFIGURE and UPGRADE, then any notes, such as an ECDSA P-256 key in the certificate chain |
 | `probes` | How many TCP connections were made to the endpoint |
 | `duration_ms` | How long the endpoint took, in milliseconds, including time spent waiting for its turn |
 | `scanned_at` | When the endpoint was probed |
@@ -297,7 +307,7 @@ The fields, in the order they are written. Every record has every key; a value t
     "classification": "PQ_PREFERRED",
     "tier": "GOOD",
     "tier_rank": 1,
-    "reason": "PQ preferred (X25519MLKEM768); classical also accepted"
+    "reason": "PQ preferred (X25519MLKEM768); classical also accepted · server key is ECDSA P-256 (not distrusted; migration advised)"
   },
   "probes": 9,
   "duration_ms": 85,
@@ -319,6 +329,9 @@ pqsweep -f targets.txt | jq -r '.assessment.tier' | sort | uniq -c
 
 # endpoints that still accept TLS 1.0 or 1.1
 pqsweep -f targets.txt | jq -r 'select(.flags.legacy_tls == "yes") | "\(.fqdn // .ip):\(.port)"'
+
+# endpoints whose chain has an ECDSA P-256 CA key (every CA note, and no other note, says "CA key")
+pqsweep -f targets.txt | jq -r 'select(.assessment.reason | contains("CA key")) | "\(.fqdn // .ip):\(.port)"'
 ```
 
 ## Flags
@@ -366,7 +379,7 @@ pqsweep -f targets.txt | jq -r 'select(.flags.legacy_tls == "yes") | "\(.fqdn //
 | `--sort ORDER` | `best` | Table and CSV order: `best` or `worst` first |
 | `--show-unassessed` | | When enumerating, also show endpoints that couldn't be assessed in the table |
 | `--colour MODE` | `auto` | `auto`, `always` or `never`; `NO_COLOR` is respected. `--color` works too |
-| `--fail-on CONDITIONS` | | Exit 2 if any endpoint meets one of these, comma-separated: `amber` or `reconfigure` (RECONFIGURE or worse), `red` or `upgrade` (UPGRADE), `legacy` (TLS 1.0/1.1 enabled). A condition is never met by an endpoint that couldn't be assessed, or by an inconclusive check |
+| `--fail-on CONDITIONS` | | Exit 2 if any endpoint meets one of these, comma-separated: `amber` or `reconfigure` (RECONFIGURE or worse), `red` or `upgrade` (UPGRADE), `legacy` (TLS 1.0/1.1 enabled), `p256-ca` (the served chain has an ECDSA P-256 CA key, which Chrome plans to distrust). A condition is never met by an endpoint that couldn't be assessed, or by an inconclusive check |
 | `--no-progress` | | Don't show the progress bar and running results |
 | `-q`, `--quiet` | | Only report errors on standard error |
 | `-v`, `--verbose` | | Explain each endpoint that couldn't be assessed (not with `-q`) |
@@ -383,7 +396,7 @@ pqsweep -f targets.txt | jq -r 'select(.flags.legacy_tls == "yes") | "\(.fqdn //
 | 4 | No endpoint could be assessed (all NOT_ASSESSED) |
 | 130 | Stopped at once by a second Ctrl-C (the shell's status for a process killed by SIGINT). The table and the CSV are not written; JSON Lines already written are kept. |
 
-`--fail-on` tests what was found, not what was proved absent. A condition is never met by an endpoint that couldn't be assessed (`NOT_ASSESSED`: unreachable, handshake failed, PQ probes inconclusive), and `legacy` is met only by `legacy_tls: yes`, not by `inconclusive` or `not_tested`. So status 0 means "nothing that was assessed met a condition", not "every endpoint passed". Status 4 covers only the case where nothing at all could be assessed. For a strict gate, also check the summary line, or count `NOT_ASSESSED` rows in the CSV or JSON Lines.
+`--fail-on` tests what was found, not what was proved absent. A condition is never met by an endpoint that couldn't be assessed (`NOT_ASSESSED`: unreachable, handshake failed, PQ probes inconclusive), and `legacy` is met only by `legacy_tls: yes`, not by `inconclusive` or `not_tested`. `p256-ca` is met by any of the four CA notes (see [What a result tells you](#what-a-result-does-and-doesnt-tell-you)), including the "may" and "inferred" ones, but not by the server-key note. So status 0 means "nothing that was assessed met a condition", not "every endpoint passed". Status 4 covers only the case where nothing at all could be assessed. For a strict gate, also check the summary line, or count `NOT_ASSESSED` rows in the CSV or JSON Lines.
 
 On Ctrl-C, `pqsweep` says what it's doing, stops starting new probes, lets running ones finish within `--timeout`, writes everything it has, and exits 3. Press Ctrl-C again to stop at once: that discards the table and the CSV, which are only written at the end, keeps the JSON Lines already written, and exits with status 130. A closed terminal or dropped SSH session (SIGHUP), SIGTERM and SIGQUIT are handled the same way, and any subfinder, dnsx or naabu that is running is stopped with it.
 
@@ -406,6 +419,12 @@ The probes for one endpoint run one at a time by default (`--parallel-probes N` 
 `--quick` skips every probe that can't change the verdict.
 
 No application data is sent. Certificates are recorded, not validated.
+
+**The ECDSA P-256 check** needs no extra handshakes. It uses the served chain from the same handshake as the recorded certificate. Starting at the server certificate, it finds each issuer among the certificates sent, by name and by checking the signature, so certificates sent out of order are put in order and ones that aren't on the path are ignored. It reads each CA's key directly. The one key not sent, usually the root's, is inferred from the signature it made on the topmost certificate sent:
+- an RSA or Ed25519 signature isn't P-256;
+- an ECDSA signature is two numbers, r and s, each smaller than the order of the signer's curve. A P-256 signature always fits in 256 bits. For a P-384 signer, the chance that both fit in 256 bits is about 2^-256. So a signature whose r and s both fit in 256 bits was made with a 256-bit curve, which in the public web PKI means P-256.
+
+A self-signed server certificate has no CA, so it gets no CA note.
 
 ## Performance and large sweeps
 
@@ -439,7 +458,8 @@ A large sweep spreads across many addresses, so `--per-host` and `--parallel-pro
 
 ## Known limitations
 
-- **Key exchange only:** PQ certificates and signatures (ML-DSA) aren't assessed. The certificate's algorithms are recorded in the JSON Lines, nothing more.
+- **Key exchange only:** PQ certificates and signatures (ML-DSA) aren't assessed. The certificate's algorithms are recorded in the JSON Lines, and its chain is checked for ECDSA P-256 keys, nothing more.
+- **The ECDSA P-256 check sees one handshake's chain:** a server with both an RSA and an ECDSA certificate picks one from what the client offers. `pqsweep`'s browser-like offer is close to Chrome's, but which certificate Chrome gets from every server stack hasn't been checked. Probes without SNI (address targets) may get a default certificate that real visitors never see, and behind a CDN or a TLS-inspecting proxy the chain is the edge's or the proxy's. Chrome builds its own certificate path, which is why a P-256 key above the issuing CA gets only a "may". How Chrome will treat locally installed or enterprise roots wasn't announced. The check has been tested only against chains made in its own tests; see [What a result tells you](#what-a-result-does-and-doesnt-tell-you).
 - **Probes are run from outside the system:** `UPGRADE` for TLS 1.3 without PQ can't distinguish "software too old" from "PQ disabled in a capable stack".
 - **`GOOD` describes this handshake path only:** a browser-like client got PQ on it. Other clients and other load-balancer members may differ. `--all-ips` probes every resolved address.
 - **PQ-only servers:** a server that accepts only pure ML-KEM is `GOOD`, but today's browsers can't connect to it. The reason text says so.
