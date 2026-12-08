@@ -153,9 +153,6 @@ const (
 	// InterceptSharedCert: at least SuspectGroupMin names at one address
 	// and port were served one certificate that covers none of them.
 	InterceptSharedCert InterceptKind = iota + 1
-	// InterceptCertSignature: the certificate served is a known block
-	// page's.
-	InterceptCertSignature
 	// InterceptAddrSignature: the DNS answer is a known block-page
 	// address. Nothing was probed.
 	InterceptAddrSignature

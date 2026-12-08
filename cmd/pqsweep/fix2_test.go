@@ -89,7 +89,8 @@ func TestDNSXGetsTheSystemResolvers(t *testing.T) {
 	argsFile := filepath.Join(t.TempDir(), "args")
 	// The fake fails, so the run stops before pqsweep resolves anything
 	// with the real system resolver.
-	toolOnPath(t, "dnsx", `echo "$@" > '`+argsFile+"'\nexit 1\n")
+	// dnsx is given the resolvers in a file: the fake keeps a copy.
+	toolOnPath(t, "dnsx", `while [ $# -gt 0 ]; do if [ "$1" = -r ]; then cat "$2" > '`+argsFile+`'; fi; shift; done`+"\nexit 1\n")
 	args := []string{"--active", "--wordlist", words, "--scope", scopeFile, "domain:example.test"}
 
 	old := resolvConfPath
@@ -97,8 +98,8 @@ func TestDNSXGetsTheSystemResolvers(t *testing.T) {
 	resolvConfPath = writeFile(t, "resolv.conf", "nameserver 127.0.0.1\nnameserver ::1\n", 0o600)
 	o := invoke(t, invocation{args: args})
 	got, _ := os.ReadFile(argsFile)
-	if o.code != 3 || !strings.Contains(string(got), "-r 127.0.0.1:53,[::1]:53") {
-		t.Errorf("exit %d, dnsx args %q, stderr %q", o.code, got, o.stderr)
+	if o.code != 3 || string(got) != "127.0.0.1:53\n[::1]:53\n" {
+		t.Errorf("exit %d, dnsx resolvers %q, stderr %q", o.code, got, o.stderr)
 	}
 
 	// No usable resolver: a usage error that says what to do, and no run.
