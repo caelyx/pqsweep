@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"regexp"
 	"runtime"
 	"strings"
 
@@ -135,7 +134,7 @@ func runTool(ctx context.Context, path, name, hint string, warn func(string), on
 		line, rerr := br.ReadBytes('\n')
 		if l := bytes.TrimSpace(line); len(l) > 0 && !onLine(l) {
 			if unread++; unread == 1 {
-				sample = sanitise(string(l[:min(len(l), 4*sampleLen)]), sampleLen)
+				sample = extool.Sanitise(string(l[:min(len(l), 4*sampleLen)]), sampleLen)
 			}
 		}
 		if rerr != nil {
@@ -147,12 +146,12 @@ func runTool(ctx context.Context, path, name, hint string, warn func(string), on
 		if ctx.Err() != nil {
 			msg = fmt.Sprintf("%s stopped: %v", name, ctx.Err())
 		}
-		if said := stderrSummary(stderr.String(), failureLines); said != "" {
+		if said := extool.StderrSummary(stderr.String(), failureLines); said != "" {
 			msg += ": " + said
 		}
 		return errors.New(msg)
 	}
-	if said := stderrSummary(stderr.String(), warningLines); said != "" && warn != nil {
+	if said := extool.StderrSummary(stderr.String(), warningLines); said != "" && warn != nil {
 		warn(name + " reported: " + said)
 	}
 	if unread > 0 {
@@ -172,22 +171,6 @@ const (
 	warningLines = 3
 	failureLines = 8
 )
-
-// stderrSummary is the last maxLines lines of a tool's stderr, sanitised
-// and joined into one line, for a warning or an error message.
-func stderrSummary(text string, maxLines int) string {
-	const maxLine = 200
-	var lines []string
-	for l := range strings.SplitSeq(text, "\n") {
-		if l = strings.TrimSpace(sanitise(strings.TrimSpace(l), maxLine)); l != "" && l != "…" {
-			lines = append(lines, l)
-		}
-	}
-	if len(lines) > maxLines {
-		lines = append([]string{"…"}, lines[len(lines)-maxLines:]...)
-	}
-	return strings.Join(lines, " / ")
-}
 
 // sampleLen is how much of an unreadable line an error quotes.
 const sampleLen = 120
@@ -252,7 +235,7 @@ func (c *nameCollector) add(line []byte) bool {
 func (c *nameCollector) report(warn func(string)) {
 	if c.dropped > 0 && warn != nil {
 		warn(fmt.Sprintf("dropped %d of %s's results: not host names under %s (the first was \"%s\")",
-			c.dropped, c.source, c.domain, sanitise(c.sample, 80)))
+			c.dropped, c.source, c.domain, extool.Sanitise(c.sample, 80)))
 	}
 }
 
@@ -261,20 +244,4 @@ func (c *nameCollector) report(warn func(string)) {
 // under example.org.
 func underDomain(name, domain string) bool {
 	return name == domain || strings.HasSuffix(name, "."+domain)
-}
-
-// colourCode matches a terminal colour (SGR) sequence. The tools colour
-// their level tags; that is decoration, and is dropped.
-var colourCode = regexp.MustCompile(`\x1b\[[0-9;]*m`)
-
-// sanitise makes a tool's text safe to print on a terminal: colour codes
-// are removed, every other control or display-altering character becomes a
-// visible escape (model.SafeText, the one sanitiser), and at most max
-// characters are kept.
-func sanitise(s string, max int) string {
-	safe := []rune(model.SafeText(colourCode.ReplaceAllString(s, "")))
-	if len(safe) > max {
-		return string(safe[:max]) + "…"
-	}
-	return string(safe)
 }

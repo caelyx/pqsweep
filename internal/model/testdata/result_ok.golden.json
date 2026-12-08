@@ -1,5 +1,5 @@
 {
-  "schema": "pqsweep/1",
+  "schema": "pqsweep/2",
   "inputs": [
     "example.com"
   ],
@@ -68,6 +68,7 @@
     "tier_rank": 1,
     "reason": "PQ preferred (X25519MLKEM768); classical also accepted"
   },
+  "openssl_chain": null,
   "probes": 9,
   "duration_ms": 812,
   "scanned_at": "2026-12-04T09:12:00+11:00",

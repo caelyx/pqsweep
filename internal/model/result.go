@@ -5,12 +5,13 @@ package model
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
 // SchemaVersion identifies the JSON Lines record format. Any change to the
 // struct tags in this file must bump it.
-const SchemaVersion = "pqsweep/1"
+const SchemaVersion = "pqsweep/2"
 
 // Status says whether an endpoint was probed successfully.
 type Status string
@@ -93,10 +94,13 @@ type Result struct {
 	Flags      Flags      `json:"flags"`
 	Cert       *Cert      `json:"cert"`
 	Assessment Assessment `json:"assessment"`
-	Probes     int        `json:"probes"`
-	DurationMS int64      `json:"duration_ms"`
-	ScannedAt  time.Time  `json:"scanned_at"`
-	Tool       Tool       `json:"tool"`
+	// OpenSSLChain is the --openssl cross-check of the served chain; nil
+	// (null) when it didn't run.
+	OpenSSLChain *OpenSSLChain `json:"openssl_chain"`
+	Probes       int           `json:"probes"`
+	DurationMS   int64         `json:"duration_ms"`
+	ScannedAt    time.Time     `json:"scanned_at"`
+	Tool         Tool          `json:"tool"`
 
 	// Cause is what the producer of the record knows about its status
 	// beyond the status itself, for internal/assess. It isn't part of the
@@ -107,6 +111,12 @@ type Result struct {
 	// P-256 keys, for internal/assess. It isn't part of the output: the
 	// reason carries it.
 	CertKeys CertKeys `json:"-"`
+
+	// CertSHA256 is the SHA-256 fingerprint, in lower-case hex, of the
+	// server certificate recorded in Cert; empty when none was. The
+	// --openssl cross-check compares it with OpenSSL's. It isn't part of
+	// the output.
+	CertSHA256 string `json:"-"`
 }
 
 // CAKeyFinding says what a served certificate chain shows about ECDSA P-256
@@ -146,6 +156,16 @@ func (f CAKeyFinding) String() string {
 		return "issuing"
 	}
 	return "unknown"
+}
+
+// MarshalText writes a finding as the --openssl cross-check reports it
+// ("issuing_inferred").
+func (f CAKeyFinding) MarshalText() ([]byte, error) {
+	switch f {
+	case CAKeyNone, CAKeyRootInferred, CAKeyHigher, CAKeyIssuingInferred, CAKeyIssuing:
+		return bytes.ReplaceAll([]byte(f.String()), []byte(" "), []byte("_")), nil
+	}
+	return nil, fmt.Errorf("invalid CA key finding %d", int(f))
 }
 
 // CertKeys is what one handshake's served chain shows about ECDSA P-256
@@ -221,6 +241,76 @@ type Assessment struct {
 	Cause string `json:"-"`
 }
 
+// OpenSSLResult is the outcome of the --openssl cross-check.
+type OpenSSLResult string
+
+const (
+	// OpenSSLAgrees: OpenSSL was served the same server certificate, and
+	// its copy of the chain gives the same ECDSA P-256 findings.
+	OpenSSLAgrees OpenSSLResult = "agrees"
+	// OpenSSLDisagrees: the same server certificate, but different
+	// findings.
+	OpenSSLDisagrees OpenSSLResult = "disagrees"
+	// OpenSSLDifferentCert: OpenSSL was served a different server
+	// certificate (or pqsweep recorded none), so its chain can neither
+	// confirm nor contradict pqsweep's.
+	OpenSSLDifferentCert OpenSSLResult = "different_cert"
+	// OpenSSLFailed: OpenSSL didn't produce a chain; Error says why.
+	OpenSSLFailed OpenSSLResult = "failed"
+)
+
+// ServerCertMatch says whether OpenSSL was served the server certificate
+// pqsweep recorded.
+type ServerCertMatch string
+
+const (
+	ServerCertSame      ServerCertMatch = "same"
+	ServerCertDifferent ServerCertMatch = "different"
+)
+
+// OpenSSLChain is what `openssl s_client -showcerts` was served by the
+// endpoint, and how it compares with what pqsweep's own handshake was
+// served. It confirms what was served, nothing more: neither tool fetches
+// missing certificates, consults a root store or builds Chrome's path.
+type OpenSSLChain struct {
+	Result OpenSSLResult `json:"result"`
+	Error  *string       `json:"error"`
+	// Tool is what `openssl version` printed; ToolPath the binary run.
+	Tool     string `json:"tool"`
+	ToolPath string `json:"tool_path"`
+	// The comparison; null when the cross-check failed.
+	ServerCert    *ServerCertMatch `json:"server_cert"`
+	P256CA        *FindingPair     `json:"p256_ca"`
+	ServerKeyP256 *KeyPair         `json:"server_key_p256"`
+	// Certs is the chain in the order the server sent it (at most the
+	// first 16).
+	Certs []ChainCert `json:"certs"`
+}
+
+// FindingPair is the strongest ECDSA P-256 CA-key finding from each
+// tool's copy of the served chain.
+type FindingPair struct {
+	PQSweep CAKeyFinding `json:"pqsweep"`
+	OpenSSL CAKeyFinding `json:"openssl"`
+}
+
+// KeyPair is whether each tool's server certificate has an ECDSA P-256
+// key. pqsweep's is not_tested if it recorded no certificate.
+type KeyPair struct {
+	PQSweep TriState `json:"pqsweep"`
+	OpenSSL TriState `json:"openssl"`
+}
+
+// ChainCert is one certificate of the chain OpenSSL was served. Subject
+// and Issuer are server-supplied text.
+type ChainCert struct {
+	Subject      string `json:"subject"`
+	Issuer       string `json:"issuer"`
+	PublicKeyAlg string `json:"public_key_alg"`
+	SignatureAlg string `json:"signature_alg"`
+	SHA256       string `json:"sha256"`
+}
+
 // Tool identifies the pqsweep build that wrote a record.
 type Tool struct {
 	Version string `json:"version"`
@@ -241,6 +331,11 @@ func (r Result) MarshalJSON() ([]byte, error) {
 		c := *r.Cert
 		c.SANs = nonNil(c.SANs)
 		r.Cert = &c
+	}
+	if r.OpenSSLChain != nil {
+		c := *r.OpenSSLChain
+		c.Certs = nonNil(c.Certs)
+		r.OpenSSLChain = &c
 	}
 	// Encode without HTML escaping: reasons such as "a < b" stay readable.
 	var buf bytes.Buffer

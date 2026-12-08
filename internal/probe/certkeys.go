@@ -72,6 +72,14 @@ func certKeys(chain []*x509.Certificate) model.CertKeys {
 	}
 }
 
+// ChainKeys is certKeys, for the --openssl cross-check: OpenSSL's copy of
+// the served chain is read by the same code as pqsweep's own.
+func ChainKeys(chain []*x509.Certificate) model.CertKeys { return certKeys(chain) }
+
+// MaxChainCerts is maxChainCerts, for the --openssl cross-check, which
+// reads no more of OpenSSL's copy of the chain than certKeys looks at.
+const MaxChainCerts = maxChainCerts
+
 // maxChainCerts is the most served certificates certKeys looks at,
 // server certificate included. It bounds the walk to about 120 signature
 // checks. Leaving later certificates out can't make a finding stronger:

@@ -5,8 +5,12 @@
 package extool
 
 import (
+	"regexp"
+	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/caelyx/pqsweep/internal/model"
 )
 
 // WaitDelay bounds how long a cancelled tool's output may hold pqsweep up
@@ -32,3 +36,35 @@ func (t *TailBuffer) Write(p []byte) (int, error) {
 }
 
 func (t *TailBuffer) String() string { return string(t.buf) }
+
+// StderrSummary is the last maxLines lines of a tool's stderr, sanitised
+// (Sanitise) and joined into one line, for a warning or an error message.
+func StderrSummary(text string, maxLines int) string {
+	const maxLine = 200
+	var lines []string
+	for l := range strings.SplitSeq(text, "\n") {
+		if l = strings.TrimSpace(Sanitise(strings.TrimSpace(l), maxLine)); l != "" && l != "…" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) > maxLines {
+		lines = append([]string{"…"}, lines[len(lines)-maxLines:]...)
+	}
+	return strings.Join(lines, " / ")
+}
+
+// colourCode matches a terminal colour (SGR) sequence. The tools colour
+// their level tags; that is decoration, and is dropped.
+var colourCode = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+// Sanitise makes a tool's text safe to print on a terminal: colour codes
+// are removed, every other control or display-altering character becomes a
+// visible escape (model.SafeText, the one sanitiser), and at most max
+// characters are kept.
+func Sanitise(s string, max int) string {
+	safe := []rune(model.SafeText(colourCode.ReplaceAllString(s, "")))
+	if len(safe) > max {
+		return string(safe[:max]) + "…"
+	}
+	return string(safe)
+}
