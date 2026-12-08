@@ -52,7 +52,7 @@ func Legend() []LegendEntry {
 		{model.TierGood, "a browser-like client negotiates a PQ key-exchange group (" + pq + "), or the endpoint accepts only PQ key exchange"},
 		{model.TierReconfigure, "PQ key exchange is supported, but a browser-like client doesn't get it: enable or prefer " + pq},
 		{model.TierUpgrade, "no PQ key exchange found: enable " + pq + " if the TLS software has it, otherwise upgrade it (or fix a middlebox that drops the larger handshake)"},
-		{model.TierNotAssessed, "not established: unreachable, not TLS, out of scope or inconclusive. The reason says why; it is not a pass"},
+		{model.TierNotAssessed, "not established: unreachable, not TLS, out of scope, inconclusive, or the DNS answer looks like a filter's (intercepted). The reason says why; it is not a pass"},
 	}
 }
 
