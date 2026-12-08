@@ -157,6 +157,41 @@ func TestBlockPageAddressIsInterceptedAtPlanning(t *testing.T) {
 	}
 }
 
+// A DNS answer of the unspecified address (0.0.0.0 or ::, also in its
+// IPv4-mapped form) is how sinkhole filters block a name. A connection
+// there reaches the scanning machine, so it is never probed, for any
+// name, inside --scope or not.
+func TestUnspecifiedAnswerIsInterceptedAtPlanning(t *testing.T) {
+	res := fakeResolver{
+		"ads.example.org":    lookup("0.0.0.0"),
+		"v6.example.org":     lookup("::"),
+		"mapped.example.org": lookup("::ffff:0.0.0.0"),
+		"example.org":        lookup("198.51.100.1"),
+		"sub.example.org":    lookup("0.0.0.0"),
+	}
+	enum := &fakeEnumerator{names: map[string][]string{"example.org": {"sub.example.org"}}}
+	for _, sc := range []string{"10.0.0.0/8", "0.0.0.0/8"} {
+		for _, include := range []bool{false, true} {
+			jobs, err := PlanNames(context.Background(), targets(t, "ads.example.org", "v6.example.org", "mapped.example.org", "example.org"), NameOptions{
+				Resolver: res, Enumerator: enum, Ports: []uint16{443}, Scope: scopeOf(t, sc, "::/128"), IncludeOutOfScope: include, MadeUpLabel: madeUp,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := byKey(t, jobs)
+			for _, k := range []string{"ads.example.org 0.0.0.0 443", "v6.example.org :: 443", "mapped.example.org ::ffff:0.0.0.0 443", "sub.example.org 0.0.0.0 443"} {
+				b, ok := m[k]
+				if !ok || b.Base.Status != model.StatusIntercepted || b.Base.Interception == nil || b.Base.Interception.Kind != model.InterceptSinkhole {
+					t.Errorf("scope %s, include %v, %s: %v %s %+v", sc, include, k, keys(m), b.Base.Status, b.Base.Interception)
+				}
+			}
+			if ProbeCount(jobs) != 1 {
+				t.Errorf("scope %s, include %v: %d probes, want only example.org's", sc, include, ProbeCount(jobs))
+			}
+		}
+	}
+}
+
 // With nothing to resolve, nothing is looked up.
 func TestNoMadeUpLookupsWithoutNames(t *testing.T) {
 	res := &askingResolver{fakeResolver: fakeResolver{}}

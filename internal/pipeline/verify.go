@@ -12,6 +12,7 @@ import (
 	"github.com/caelyx/pqsweep/internal/assess"
 	"github.com/caelyx/pqsweep/internal/discover"
 	"github.com/caelyx/pqsweep/internal/model"
+	"github.com/caelyx/pqsweep/internal/scope"
 )
 
 // VerifyRate is the most --verify-dns lookups per second. Only names that
@@ -34,6 +35,43 @@ type Verifier struct {
 	cache    map[string]discover.Lookup
 	checks   madeUpChecks // from planning, for the same suspect addresses
 	failures int          // lookups in a row that got no answer
+	// planned holds, for each name planned at some address, what Recheck
+	// needs to know beyond the records it is given.
+	planned map[string]plannedName
+}
+
+// plannedName is what planning knew of a name: the configured resolver's
+// whole answer, and the addresses its jobs were planned at.
+type plannedName struct {
+	answer []netip.Addr
+	addrs  []netip.Addr
+}
+
+// remember notes how a name was planned, for Recheck.
+func (v *Verifier) remember(host string, answer []netip.Addr, js []Job) {
+	var addrs []netip.Addr
+	for _, j := range js {
+		if a := j.Endpoint.IP; a.IsValid() && !slices.Contains(addrs, a) {
+			addrs = append(addrs, a)
+		}
+	}
+	if len(addrs) == 0 {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.planned == nil {
+		v.planned = map[string]plannedName{}
+	}
+	v.planned[host] = plannedName{answer: answer, addrs: addrs}
+}
+
+// suspicion is what is known of a name whose answer looks like a
+// substitute, for weighing the second resolver's answer.
+type suspicion struct {
+	suspect []netip.Addr // the answers that look like a substitute
+	others  []netip.Addr // the name's other planned addresses
+	typed   bool         // the user typed the name
 }
 
 // verifyGiveUp is how many lookups in a row may get no answer before the
@@ -77,55 +115,64 @@ func (v *Verifier) lookup(ctx context.Context, host string) discover.Lookup {
 	if l, ok := v.cache[host]; ok {
 		return l
 	}
-	var l discover.Lookup
-	switch err := v.wait(ctx); {
-	case err != nil:
+	if v.failures >= verifyGiveUp { // nothing is sent, so nothing waits
+		l := discover.Lookup{Status: model.StatusDNSError, Detail: fmt.Sprintf("not asked: it failed %d times in a row", verifyGiveUp)}
+		v.cache[host] = l
+		return l
+	}
+	if err := v.wait(ctx); err != nil {
 		return discover.Lookup{Status: model.StatusDNSError, Err: err, Detail: "interrupted"}
-	case v.failures >= verifyGiveUp:
-		l = discover.Lookup{Status: model.StatusDNSError, Detail: fmt.Sprintf("not asked: it failed %d times in a row", verifyGiveUp)}
-	default:
-		l = v.r.Resolve(ctx, host)
-		if ctx.Err() != nil {
-			return discover.Lookup{Status: model.StatusDNSError, Err: ctx.Err(), Detail: "interrupted"}
-		}
-		if l.Status == model.StatusDNSError {
-			v.failures++
-		} else {
-			v.failures = 0
-		}
+	}
+	l := v.r.Resolve(ctx, host)
+	if ctx.Err() != nil {
+		return discover.Lookup{Status: model.StatusDNSError, Err: ctx.Err(), Detail: "interrupted"}
+	}
+	if l.Status == model.StatusDNSError {
+		v.failures++
+	} else {
+		v.failures = 0
 	}
 	v.cache[host] = l
 	return l
 }
 
 // replan asks about a name at planning if its answer was intercepted (a
-// block-page address, or the answer for names that can't exist), and only
-// then. It returns the name's jobs, changed as the answer says.
+// block-page address, the unspecified address, or the answer for names
+// that can't exist), and only then. It returns the name's jobs, changed as
+// the answer says.
 func (v *Verifier) replan(ctx context.Context, n *name, l discover.Lookup, js []Job, o NameOptions, checks madeUpChecks) []Job {
-	var suspect []Job
+	s := suspicion{typed: n.typed()}
 	why := ""
+	var kept []Job
 	for _, j := range js {
 		if ic := j.Base.Interception; j.Base.Status == model.StatusIntercepted && ic != nil {
-			suspect = append(suspect, j)
+			s.suspect = append(s.suspect, j.Endpoint.IP)
 			if why == "" {
 				why = interceptWhy(ic)
 			}
+			continue
+		}
+		kept = append(kept, j)
+		if !slices.Contains(s.others, j.Endpoint.IP) {
+			s.others = append(s.others, j.Endpoint.IP)
 		}
 	}
-	if len(suspect) == 0 {
+	if len(s.suspect) == 0 {
 		return js
 	}
 	configured := addrStrings(l.Addrs)
 	vl := v.lookup(ctx, n.host)
 	if vl.Status == model.StatusNXDomain {
-		kept := slices.DeleteFunc(slices.Clone(js), func(j Job) bool { return j.Base.Status == model.StatusIntercepted })
+		if len(s.others) > 0 {
+			return leave(js, v.disagree(s.others))
+		}
 		return append(kept, v.nxdomainJobs(n, configured, why, o, checks)...)
 	}
-	fresh := v.freshAddrs(vl, suspect, o)
+	fresh := v.freshAddrs(vl, s, o)
 	if len(fresh) == 0 {
-		return v.leave(js, vl, suspect, o)
+		note, _ := v.verdict(vl, s, o)
+		return leave(js, note)
 	}
-	kept := slices.DeleteFunc(slices.Clone(js), func(j Job) bool { return j.Base.Status == model.StatusIntercepted })
 	moved := nameJobs(n, discover.Lookup{Addrs: fresh, Canonical: vl.Canonical, Resolver: v.name()}, o, checks)
 	for i := range moved {
 		moved[i].Base.DNS.ConfiguredAnswer = configured
@@ -133,16 +180,29 @@ func (v *Verifier) replan(ctx context.Context, n *name, l discover.Lookup, js []
 	return append(kept, moved...)
 }
 
-// freshAddrs is what the second resolver answered that isn't a suspect
-// address, in the address families that were intercepted, selected as
-// for any name (--all-ips).
-func (v *Verifier) freshAddrs(vl discover.Lookup, suspect []Job, o NameOptions) []netip.Addr {
+// disagree is the note for a name the second resolver says doesn't
+// exist, though the configured resolver gave it other addresses that
+// aren't suspect. Those keep their records (probed, or out of scope, as
+// planned), so the name isn't also reported as nxdomain, which would
+// contradict them: which resolver is right isn't known. The suspect
+// records stay intercepted, with this note.
+func (v *Verifier) disagree(others []netip.Addr) string {
+	has := ", which has its own record"
+	if len(others) > 1 {
+		has = ", which have their own records"
+	}
+	return v.server + " says no such host, but the configured resolver also answered " + strings.Join(addrStrings(others), ", ") + has
+}
+
+// freshAddrs is what the second resolver answered that can replace the
+// suspect answer (see unusable), selected as for any name (--all-ips).
+func (v *Verifier) freshAddrs(vl discover.Lookup, s suspicion, o NameOptions) []netip.Addr {
 	if vl.Status != "" {
 		return nil
 	}
 	var fresh []netip.Addr
 	for _, a := range vl.Addrs {
-		if v.unusable(a, suspect, o) == "" {
+		if v.unusable(a, s, o) == "" {
 			fresh = append(fresh, a)
 		}
 	}
@@ -150,30 +210,44 @@ func (v *Verifier) freshAddrs(vl discover.Lookup, suspect []Job, o NameOptions) 
 }
 
 // unusable says why a, from the second resolver, can't replace the
-// suspect answer; "" if it can.
-func (v *Verifier) unusable(a netip.Addr, suspect []Job, o NameOptions) string {
+// suspect answer; "" if it can. It can't if the name is already planned
+// there, nor, for a name the user didn't type, if it is a special-purpose
+// address outside --scope: the first resolver's answer wouldn't have been
+// probed there either. IPv4-mapped addresses are compared as their IPv4
+// form.
+func (v *Verifier) unusable(a netip.Addr, s suspicion, o NameOptions) string {
 	sameFamily := false
-	for _, j := range suspect {
-		if j.Endpoint.IP == a {
+	for _, b := range s.suspect {
+		if b.Unmap() == a.Unmap() {
 			return "the same answer"
 		}
-		sameFamily = sameFamily || j.Endpoint.IP.Is4() == a.Is4()
+		sameFamily = sameFamily || b.Unmap().Is4() == a.Unmap().Is4()
 	}
 	if ic := v.checks.interception(a, o.Scope); ic != nil {
-		if ic.Kind == model.InterceptAddrSignature {
+		switch ic.Kind {
+		case model.InterceptSinkhole:
+			return "the unspecified address"
+		case model.InterceptAddrSignature:
 			return assess.Article(ic.Product) + " " + ic.Product + " block-page address"
 		}
 		return "the configured resolver's answer for names that can't exist"
 	}
+	for _, b := range s.others {
+		if b.Unmap() == a.Unmap() {
+			return "already planned from the configured resolver's answer"
+		}
+	}
 	if !sameFamily {
 		return "only another address family"
+	}
+	if class, special := scope.SpecialPurpose(a); special && !s.typed && !o.Scope.Contains(a) {
+		return assess.Article(class) + " " + class + " address, outside --scope"
 	}
 	return ""
 }
 
 // leave notes on intercepted jobs what the second resolver said.
-func (v *Verifier) leave(js []Job, vl discover.Lookup, suspect []Job, o NameOptions) []Job {
-	note := v.verdict(vl, suspect, o)
+func leave(js []Job, note string) []Job {
 	out := slices.Clone(js)
 	for i, j := range out {
 		if j.Base.Status == model.StatusIntercepted && j.Base.Interception != nil {
@@ -185,26 +259,34 @@ func (v *Verifier) leave(js []Job, vl discover.Lookup, suspect []Job, o NameOpti
 	return out
 }
 
-// verdict says why the second resolver's answer leaves a name intercepted.
-func (v *Verifier) verdict(vl discover.Lookup, suspect []Job, o NameOptions) string {
+// verdict says why the second resolver's answer leaves a name
+// intercepted, and whether it was the same answer.
+func (v *Verifier) verdict(vl discover.Lookup, s suspicion, o NameOptions) (note string, same bool) {
 	switch {
 	case vl.Status == model.StatusDNSError && vl.Detail != "":
-		return v.server + " gave no answer (" + vl.Detail + ")"
+		return v.server + " gave no answer (" + vl.Detail + ")", false
 	case vl.Status != "" || len(vl.Addrs) == 0:
-		return v.server + " gave no answer"
+		return v.server + " gave no answer", false
 	}
 	var parts []string
-	same := true
+	same = true
 	for _, a := range vl.Addrs {
-		why := v.unusable(a, suspect, o)
+		why := v.unusable(a, s, o)
 		same = same && why == "the same answer"
 		parts = append(parts, a.String()+" ("+why+")")
 	}
 	if same {
-		return v.server + " gave the same answer"
+		return v.server + " gave the same answer", true
 	}
-	return v.server + " answered " + strings.Join(parts, ", ") + ", so it wasn't probed"
+	return v.server + " answered " + strings.Join(parts, ", ") + ", so it wasn't probed", false
 }
+
+// sameSharedCert is the note for a shared-certificate group whose name
+// the second resolver gave the same answer for. A filter's block page is
+// then the less likely explanation, unless the certificate is a known
+// block page's; it isn't ruled out, because a filter on the network path
+// can rewrite plain DNS to any resolver.
+const sameSharedCert = ", so a default or misconfigured certificate is likelier than a filter (a filter on the network path can rewrite plain DNS too)"
 
 // Leftover is the records of pending, the intercepted records Recheck was
 // given, whose name and port got no record in done: the run was cut short
@@ -246,18 +328,18 @@ func (v *Verifier) nxdomainJobs(n *name, configured []string, why string, o Name
 }
 
 // Recheck asks the second resolver about the names the probes showed
-// were intercepted (a shared certificate, or a block page's). It returns
+// were intercepted (a shared certificate that covers none of them). It returns
 // the records to write as they are (every other record, and names left
 // intercepted, with what the second resolver said) and the jobs to run
 // instead: an NXDOMAIN record for each port of a name that doesn't exist
-// there, and probes of a name's address from the second resolver.
+// there (unless the configured resolver gave it another address that was
+// probed), and probes of a name's address from the second resolver.
 func (v *Verifier) Recheck(ctx context.Context, rs []model.Result, o NameOptions) (now []model.Result, jobs []Job) {
 	byName := map[string][]model.Result{}
 	var order []string
 	for _, r := range rs {
 		ic := r.Interception
-		if r.Status != model.StatusIntercepted || ic == nil || r.FQDN == nil ||
-			(ic.Kind != model.InterceptSharedCert && ic.Kind != model.InterceptCertSignature) {
+		if r.Status != model.StatusIntercepted || ic == nil || r.FQDN == nil || ic.Kind != model.InterceptSharedCert {
 			now = append(now, r)
 			continue
 		}
@@ -268,39 +350,67 @@ func (v *Verifier) Recheck(ctx context.Context, rs []model.Result, o NameOptions
 	}
 	for _, host := range order {
 		recs := byName[host]
-		first := recs[0]
-		n := &name{host: host, inputs: first.Inputs, asserted: first.Source == model.SourceInput, source: first.Source, hasPort: map[uint16]bool{}}
+		n := newName(host)
+		n.inputs = recs[0].Inputs
 		var configured []string
-		var suspect []Job
+		var s suspicion
 		for _, r := range recs {
-			if p := uint16(r.Port); !n.hasPort[p] {
+			p := uint16(r.Port)
+			if !n.hasPort[p] {
 				n.hasPort[p] = true
 				n.ports = append(n.ports, p)
+			}
+			if r.Source == model.SourceInput {
+				n.typedOn[p] = true
+			} else {
+				n.source = r.Source
 			}
 			if !slices.Contains(configured, r.IP) {
 				configured = append(configured, r.IP)
 			}
-			if a, err := netip.ParseAddr(r.IP); err == nil {
-				suspect = append(suspect, Job{Endpoint: model.Endpoint{IP: a}})
+			if a, err := netip.ParseAddr(r.IP); err == nil && !slices.Contains(s.suspect, a) {
+				s.suspect = append(s.suspect, a)
+			}
+		}
+		s.typed = n.typed()
+		// The records of the name's other addresses were written
+		// already; planning knew of them, and of the whole answer.
+		v.mu.Lock()
+		pn, ok := v.planned[host]
+		v.mu.Unlock()
+		if ok {
+			configured = addrStrings(pn.answer)
+			for _, a := range pn.addrs {
+				if !slices.Contains(s.suspect, a) {
+					s.others = append(s.others, a)
+				}
 			}
 		}
 		vl := v.lookup(ctx, host)
-		if vl.Status == model.StatusNXDomain {
+		var note string
+		same := false
+		switch fresh := v.freshAddrs(vl, s, o); {
+		case vl.Status == model.StatusNXDomain && len(s.others) == 0:
 			jobs = append(jobs, v.nxdomainJobs(n, configured, "probably a block page", o, v.checks)...)
 			continue
-		}
-		if fresh := v.freshAddrs(vl, suspect, o); len(fresh) > 0 {
+		case vl.Status == model.StatusNXDomain:
+			note = v.disagree(s.others)
+		case len(fresh) > 0:
 			moved := nameJobs(n, discover.Lookup{Addrs: fresh, Canonical: vl.Canonical, Resolver: v.name()}, o, v.checks)
 			for i := range moved {
 				moved[i].Base.DNS.ConfiguredAnswer = configured
 			}
 			jobs = append(jobs, moved...)
 			continue
+		default:
+			note, same = v.verdict(vl, s, o)
 		}
-		note := v.verdict(vl, suspect, o)
 		for _, r := range recs {
 			ic := *r.Interception
 			ic.VerifyDNS = note
+			if same && ic.Product == "" {
+				ic.VerifyDNS += sameSharedCert
+			}
 			now = append(now, intercept(r, ic))
 		}
 	}
@@ -315,6 +425,8 @@ func interceptWhy(ic *model.Interception) string {
 		return "a " + ic.Product + " block-page address"
 	case model.InterceptAnswersEverything:
 		return "which the resolver also gives for names that can't exist"
+	case model.InterceptSinkhole:
+		return "the unspecified address, a sinkhole filter's answer"
 	}
 	return "probably a block page"
 }

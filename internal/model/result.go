@@ -162,6 +162,10 @@ const (
 	// InterceptAnswersEverything: the resolver gave the same answer for a
 	// name that can't exist. Nothing was probed.
 	InterceptAnswersEverything
+	// InterceptSinkhole: the DNS answer is the unspecified address
+	// (0.0.0.0 or ::), which sinkhole filters give for names they block.
+	// Nothing was probed: a connection there reaches the scanning machine.
+	InterceptSinkhole
 )
 
 // Interception is the evidence behind status intercepted.

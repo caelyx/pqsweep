@@ -193,16 +193,58 @@ func TestPlanNamesMergesInputsAndPorts(t *testing.T) {
 	if len(enum.calls) != 1 {
 		t.Errorf("example.com enumerated %d times, want once", len(enum.calls))
 	}
-	// www was typed (asserted, port 8443) and enumerated (default port 443).
-	for _, k := range []string{"www.example.com 10.0.0.2 443", "www.example.com 10.0.0.2 8443"} {
+	// www was typed (asserted, port 8443) and enumerated (default port
+	// 443): only the port it was typed with is asserted; on the other it
+	// is an enumerated name, gated on scope like any other.
+	for k, want := range map[string]struct {
+		scope  model.Scope
+		source model.Source
+	}{
+		"www.example.com 10.0.0.2 443":  {model.ScopeIn, model.SourceSubfinder},
+		"www.example.com 10.0.0.2 8443": {model.ScopeAsserted, model.SourceInput},
+	} {
 		b := m[k].Base
-		if b.Scope != model.ScopeAsserted || b.Source != "input" ||
+		if b.Scope != want.scope || b.Source != want.source ||
 			!slices.Equal(b.Inputs, []string{"example.com", "www.example.com:8443", "domain:example.com"}) {
-			t.Errorf("%s: scope %q source %q inputs %v", k, b.Scope, b.Source, b.Inputs)
+			t.Errorf("%s: scope %q source %q inputs %v; want scope %q source %q", k, b.Scope, b.Source, b.Inputs, want.scope, want.source)
 		}
 	}
 	if len(jobs) != 3 {
 		t.Errorf("jobs = %v", keys(m))
+	}
+}
+
+// A name typed with one port and found by enumeration on others is
+// asserted only on the port it was typed with: on the enumeration's ports
+// it gets the scope check and the special-purpose check like any
+// enumerated name.
+func TestPlanNamesAssertsOnlyTheTypedPorts(t *testing.T) {
+	res := fakeResolver{
+		"example.com":       lookup("10.0.0.1"),
+		"www.example.com":   lookup("93.184.216.34"),
+		"local.example.com": lookup("127.0.0.1"),
+	}
+	enum := &fakeEnumerator{names: map[string][]string{"example.com": {"www.example.com", "local.example.com"}}}
+	for _, include := range []bool{false, true} {
+		jobs, err := PlanNames(context.Background(), targets(t, "www.example.com:8443", "local.example.com:8443", "example.com"), NameOptions{
+			Resolver: res, Enumerator: enum, Ports: []uint16{443}, Scope: scopeOf(t, "10.0.0.0/8"), IncludeOutOfScope: include, MadeUpLabel: madeUp,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := byKey(t, jobs)
+		for _, k := range []string{"www.example.com 93.184.216.34 8443", "local.example.com 127.0.0.1 8443"} {
+			if b := m[k].Base; b.Status != "" || b.Scope != model.ScopeAsserted || b.Source != model.SourceInput {
+				t.Errorf("include %v, %s (typed): status %q scope %q source %q", include, k, b.Status, b.Scope, b.Source)
+			}
+		}
+		www := m["www.example.com 93.184.216.34 443"].Base
+		if www.Scope != model.ScopeOut || www.Source != model.SourceSubfinder || (www.Status == "") != include {
+			t.Errorf("include %v, www.example.com:443 (enumerated, out of scope): status %q scope %q source %q", include, www.Status, www.Scope, www.Source)
+		}
+		if local := m["local.example.com 127.0.0.1 443"].Base; local.Status != model.StatusSkippedOutOfScope || local.Scope != model.ScopeOut {
+			t.Errorf("include %v, local.example.com:443 (enumerated, loopback): status %q scope %q", include, local.Status, local.Scope)
+		}
 	}
 }
 

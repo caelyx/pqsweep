@@ -10,14 +10,16 @@ import (
 )
 
 // SuspectGroupMin is the fewest distinct names at one address and port,
-// all served one certificate that covers none of them, that marks their
-// DNS answers as probably a filter's. In the sweep that prompted this
-// check, a resolver applying FortiGuard DNS filtering pointed 111 names at
-// its block page; among the legitimate endpoints, the largest such group
-// was 3 names (one CloudFront address, a certificate for another name),
-// and most were 1 or 2. 10 leaves a wide margin on both sides. Shared CDN
-// addresses with dozens of names are never affected: their certificates
-// cover each name.
+// all served one certificate that covers none of them, that leaves their
+// verdicts in doubt: the DNS answer may be a filter's block page. In the
+// sweep that prompted this check, a resolver applying FortiGuard DNS
+// filtering pointed 111 names at its block page; among the legitimate
+// endpoints, the largest such group was 3 names (one CloudFront address, a
+// certificate for another name), and most were 1 or 2. 10 leaves a wide
+// margin on both sides. Shared CDN addresses whose certificates cover each
+// name are never affected; a load balancer, ingress or platform serving
+// its default certificate for 10 or more names is, and the reason says
+// that it may be that. Listing the address in --scope keeps the verdicts.
 const SuspectGroupMin = 10
 
 // Grouper sits between pipeline.Run and the outputs. It holds back the
@@ -92,7 +94,7 @@ func (g *Grouper) Add(r model.Result) {
 			}
 			g.covered[ap][r.CertFingerprint()] = true
 		}
-		g.emit(signature(r))
+		g.emit(r)
 	}
 	if g.remaining[ap] > 0 {
 		if g.remaining[ap]--; g.remaining[ap] == 0 {
@@ -104,7 +106,8 @@ func (g *Grouper) Add(r model.Result) {
 // Flush emits what is still held: the run was cut short. A group that is
 // already big enough is decided as usual. The rest can't be: more names
 // served the same certificate might have made a group, so they are written
-// as not assessed, never with the verdict of what may be a block page.
+// as not assessed, never with the verdict of what may be a block page;
+// inside --scope, where a group keeps its verdicts, they keep them too.
 func (g *Grouper) Flush() {
 	for ap := range g.held {
 		g.release(ap)
@@ -132,38 +135,27 @@ func (g *Grouper) release(ap netip.AddrPort) {
 		for _, i := range members {
 			r := rs[i]
 			switch {
-			case suspect && inScope:
-				// The operator's own device: the results stand. The
-				// summary still names the group.
-				r.Interception = &model.Interception{Kind: model.InterceptSharedCert, Names: len(members)}
-				r = signature(r)
 			case suspect:
+				// A known block page's certificate only names the filter
+				// of a group that is already suspect: any server can
+				// put that name in a certificate, so on its own it is
+				// no evidence.
 				product, _ := assess.BlockPageCert(r.Cert.SubjectCN)
-				r = intercept(r, model.Interception{Kind: model.InterceptSharedCert, Names: len(members), Product: product})
-			case unfinished && !g.covered[ap][fp]:
-				if r = signature(r); r.Status != model.StatusIntercepted {
-					r = undecided(r, g.planned[ap]-g.remaining[ap], g.planned[ap])
+				ic := model.Interception{Kind: model.InterceptSharedCert, Names: len(members), Product: product}
+				if inScope {
+					// The operator's own device: the results stand.
+					// The summary still names the group.
+					r.Interception = &ic
+				} else {
+					r = intercept(r, ic)
 				}
-			default:
-				r = signature(r)
+			case unfinished && !inScope && !g.covered[ap][fp]:
+				// Inside --scope the verdicts would stand either way.
+				r = undecided(r, g.planned[ap]-g.remaining[ap], g.planned[ap])
 			}
 			g.emit(r)
 		}
 	}
-}
-
-// signature marks r intercepted if it was served a known block page's
-// certificate that doesn't cover its name. That identifies the endpoint
-// even for one name, and inside --scope too: the device may be the
-// operator's, but the name was sent to a block page.
-func signature(r model.Result) model.Result {
-	if !mismatched(r) {
-		return r
-	}
-	if product, ok := assess.BlockPageCert(r.Cert.SubjectCN); ok {
-		return intercept(r, model.Interception{Kind: model.InterceptCertSignature, Product: product})
-	}
-	return r
 }
 
 // undecided marks r, held when the run was cut short, as not assessed.
