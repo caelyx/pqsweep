@@ -62,6 +62,7 @@ type seen struct {
 	pq           []string // PQ groups supported
 	maxVersion   string   // "1.3" or "1.2"
 	legacy       bool     // TLS 1.0 and 1.1 accepted too
+	keys         model.CertKeys
 }
 
 // observed is an endpoint that answered as o says, with the verdict
@@ -92,6 +93,7 @@ func observed(fqdn, ip string, port int, o seen) model.Result {
 	}
 	r.PQ.ClassicalAccepted = model.Yes
 	r.Flags = model.Flags{LargeClientHelloIntolerance: model.No, MTLSRequired: model.No, LegacyTLS: old}
+	r.CertKeys = o.keys
 	r.Assessment = assess.Assess(r)
 	return r
 }
@@ -102,7 +104,8 @@ func tableResults() []model.Result {
 		unassessed("old.example.com", "203.0.113.30", 443, model.StatusTimeout, model.CauseConnectTimeout),
 		observed("", "203.0.113.25", 443, seen{defaultGroup: "X25519", maxVersion: "1.3"}),
 		observed("", "2001:db8::5", 8443, seen{pq: []string{"MLKEM1024"}, maxVersion: "1.3"}),
-		observed("www.example.com", "203.0.113.10", 443, seen{defaultGroup: "X25519MLKEM768", pq: []string{"X25519MLKEM768"}, maxVersion: "1.3"}),
+		observed("www.example.com", "203.0.113.10", 443, seen{defaultGroup: "X25519MLKEM768", pq: []string{"X25519MLKEM768"}, maxVersion: "1.3",
+			keys: model.CertKeys{CA: model.CAKeyIssuing, LeafP256: true}}),
 		observed("", "203.0.113.9", 443, seen{defaultGroup: "X25519", maxVersion: "1.3"}),
 		observed("legacy.example.com", "203.0.113.12", 443, seen{maxVersion: "1.2", legacy: true}),
 		observed("api.example.com", "203.0.113.11", 8443, seen{defaultGroup: "X25519", pq: []string{"SecP256r1MLKEM768"}, maxVersion: "1.3"}),
@@ -231,7 +234,8 @@ func TestCSVSafe(t *testing.T) {
 
 // csvResults matches testdata/report.csv.golden.
 func csvResults() []model.Result {
-	good := observed("www.example.com", "203.0.113.10", 443, seen{defaultGroup: "X25519MLKEM768", pq: []string{"X25519MLKEM768"}, maxVersion: "1.3"})
+	good := observed("www.example.com", "203.0.113.10", 443, seen{defaultGroup: "X25519MLKEM768", pq: []string{"X25519MLKEM768"}, maxVersion: "1.3",
+		keys: model.CertKeys{CA: model.CAKeyRootInferred}})
 	good.Scope, good.Source = model.ScopeIn, "subfinder"
 	good.CNAMEChain = []string{"a.cdn.example.net", "b.cdn.example.net"}
 	good.ScannedAt = time.Date(2026, 12, 4, 9, 12, 0, 0, aedt)
@@ -487,7 +491,8 @@ func TestSummarySaysWhenAnErrorStoppedTheRun(t *testing.T) {
 func TestTableOptionsHides(t *testing.T) {
 	enumerated := func(r model.Result) model.Result { r.Source = model.SourceSubfinder; return r }
 	gone := unassessed("gone.example.com", "", 443, model.StatusNXDomain, model.CauseNone)
-	good := observed("www.example.com", "203.0.113.10", 443, seen{defaultGroup: "X25519MLKEM768", pq: []string{"X25519MLKEM768"}, maxVersion: "1.3"})
+	good := observed("www.example.com", "203.0.113.10", 443, seen{defaultGroup: "X25519MLKEM768", pq: []string{"X25519MLKEM768"}, maxVersion: "1.3",
+		keys: model.CertKeys{CA: model.CAKeyRootInferred}})
 	hide := TableOptions{HideUnassessedEnumerated: true}
 	for _, c := range []struct {
 		name string
@@ -518,13 +523,52 @@ func TestTableEndsWithTheKeyExchangeCaveat(t *testing.T) {
 	buf.Reset()
 	writeAll(t, NewTable(&buf, TableOptions{Width: 60}), tableResults(), time.Second)
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	last := strings.Join(lines[len(lines)-3:], " ")
-	if strings.Join(strings.Fields(last), " ") != assess.Caveat {
-		t.Errorf("wrapped caveat = %q", lines[len(lines)-3:])
+	n := len(wrapText(assess.Caveat, 59, ""))
+	if n < 2 {
+		t.Fatalf("the caveat should need more than one 59-column line; it needs %d", n)
 	}
-	for _, l := range lines[len(lines)-3:] {
+	last := strings.Join(lines[len(lines)-n:], " ")
+	if strings.Join(strings.Fields(last), " ") != assess.Caveat {
+		t.Errorf("wrapped caveat = %q", lines[len(lines)-n:])
+	}
+	for _, l := range lines[len(lines)-n:] {
 		if len([]rune(l)) > 59 {
 			t.Errorf("caveat line too long: %q", l)
 		}
+	}
+}
+
+// The table says under the summary how many endpoints have an ECDSA P-256
+// CA key in their served chain, and says nothing when none do.
+func TestSummaryCountsP256CAChains(t *testing.T) {
+	withKeys := func(host string, tier model.Tier, k model.CertKeys) model.Result {
+		r := res(host, "203.0.113.10", 443, tier, "reason")
+		r.CertKeys = k
+		return r
+	}
+	// Counted like --fail-on p256-ca: unassessed endpoints aren't, even
+	// with a chain recorded before an interruption.
+	interrupted := withKeys("e.example.com", model.TierNotAssessed, model.CertKeys{CA: model.CAKeyIssuing})
+	interrupted.Status = model.StatusError
+	var buf bytes.Buffer
+	w := NewTable(&buf, TableOptions{})
+	w.Write(withKeys("a.example.com", model.TierGood, model.CertKeys{CA: model.CAKeyIssuing}))
+	w.Write(withKeys("b.example.com", model.TierUpgrade, model.CertKeys{CA: model.CAKeyRootInferred}))
+	w.Write(withKeys("c.example.com", model.TierGood, model.CertKeys{LeafP256: true})) // server key only: not counted
+	w.Write(withKeys("d.example.com", model.TierGood, model.CertKeys{}))
+	w.Write(interrupted)
+	w.Write(withKeys("f.example.com", model.TierNotAssessed, model.CertKeys{CA: model.CAKeyHigher})) // inconclusive
+	w.Flush(Finish{Elapsed: time.Second})
+	want := "\n" + assess.P256CASummary(2) + "\n" + assess.Caveat + "\n"
+	if !strings.HasSuffix(buf.String(), want) {
+		t.Errorf("table doesn't end with the P-256 count and the caveat:\n%s", buf.String())
+	}
+
+	buf.Reset()
+	w = NewTable(&buf, TableOptions{})
+	w.Write(withKeys("d.example.com", model.TierGood, model.CertKeys{LeafP256: true}))
+	w.Flush(Finish{Elapsed: time.Second})
+	if strings.Contains(buf.String(), "CA key") {
+		t.Errorf("no P-256 CA, but the table mentions one:\n%s", buf.String())
 	}
 }

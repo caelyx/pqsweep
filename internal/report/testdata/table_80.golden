@@ -11,5 +11,8 @@ Summary: 1 GOOD · 2 RECONFIGURE · 3 UPGRADE · 1 NOT_ASSESSED (1 timeout)
   (7 endpoints, 41 s)
 (reasons are cut to fit the terminal; widen it, or use --csv FILE or --format
  jsonl for the full text)
-pqsweep assesses TLS key exchange only; certificates and signatures, data at
-rest and other protocols are not assessed.
+1 endpoint has an ECDSA P-256 CA key in its certificate chain (Chrome distrust
+planned 15 Mar 2027)
+pqsweep assesses TLS key exchange only. Certificates are checked only for ECDSA
+P-256 keys (Chrome's planned 2027 CA distrust); signatures, data at rest and
+other protocols are not assessed.

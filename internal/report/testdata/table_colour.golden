@@ -1,5 +1,5 @@
 HOST                  RESULT
-www.example.com       [32mGOOD         PQ preferred (X25519MLKEM768); classical also accepted[0m
+www.example.com       [32mGOOD         PQ preferred (X25519MLKEM768); classical also accepted · issuing CA key is ECDSA P-256: Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate · server key is ECDSA P-256 (not distrusted; migration advised)[0m
 api.example.com:8443  [33mRECONFIGURE  PQ supported (SecP256r1MLKEM768) but browser-like clients get X25519 — enable or prefer X25519MLKEM768[0m
 [2001:db8::5]:8443    [33mRECONFIGURE  PQ supported (MLKEM1024) but browser-like clients can't connect — enable X25519MLKEM768[0m
 legacy.example.com    [31mUPGRADE      Max TLS 1.2, so PQ is impossible — upgrade to a TLS 1.3 stack with PQ support · TLS 1.0/1.1 enabled[0m
@@ -8,4 +8,5 @@ legacy.example.com    [31mUPGRADE      Max TLS 1.2, so PQ is impossible — upg
 old.example.com       [2mNOT_ASSESSED timeout: no TCP connection[0m
 
 Summary: [32m1 GOOD[0m · [33m2 RECONFIGURE[0m · [31m3 UPGRADE[0m · [2m1 NOT_ASSESSED (1 timeout)[0m   (7 endpoints, 41 s)
-pqsweep assesses TLS key exchange only; certificates and signatures, data at rest and other protocols are not assessed.
+1 endpoint has an ECDSA P-256 CA key in its certificate chain (Chrome distrust planned 15 Mar 2027)
+pqsweep assesses TLS key exchange only. Certificates are checked only for ECDSA P-256 keys (Chrome's planned 2027 CA distrust); signatures, data at rest and other protocols are not assessed.

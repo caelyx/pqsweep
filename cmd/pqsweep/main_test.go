@@ -27,7 +27,7 @@ import (
 // tlsServer starts a loopback TLS server and returns "127.0.0.1:port".
 func tlsServer(t *testing.T, cfg *tls.Config) string {
 	t.Helper()
-	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	k, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader) // not P-256: no server-key note in reasons
 	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "fixture.test"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
 	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, k)

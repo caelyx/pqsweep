@@ -75,7 +75,7 @@ func TestLegendClaimsOnlyWhatWasEstablished(t *testing.T) {
 	if up := legend[model.TierUpgrade]; !strings.Contains(up, "enable") || !strings.Contains(up, "upgrade") {
 		t.Errorf("UPGRADE = %q; want both the configuration change and the upgrade", up)
 	}
-	for _, want := range []string{"key exchange only", "certificates", "signatures", "data at rest", "other protocols", "not assessed"} {
+	for _, want := range []string{"key exchange only", "ertificates are checked only for ECDSA P-256 keys", "signatures", "data at rest", "other protocols", "not assessed"} {
 		if !strings.Contains(Caveat, want) {
 			t.Errorf("Caveat = %q; want it to mention %q", Caveat, want)
 		}

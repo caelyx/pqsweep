@@ -71,7 +71,7 @@ func parseFlags(args []string) (*pflag.FlagSet, flags, error) {
 	fs.StringVar(&f.sort, "sort", "best", "table and CSV `ORDER`: best or worst first")
 	fs.BoolVar(&f.showUnassessed, "show-unassessed", false, "when enumerating, also show endpoints that couldn't be assessed in the table (CSV and JSON Lines always include them)")
 	fs.StringVar(&f.colour, "colour", "auto", "colour the table: `MODE` is auto, always or never; NO_COLOR is respected")
-	fs.StringVar(&f.failOn, "fail-on", "", "exit with status 2 if any endpoint meets one of these comma-separated `CONDITIONS`: amber or reconfigure (RECONFIGURE or worse), red or upgrade (UPGRADE), legacy (TLS 1.0/1.1 enabled). A condition is never met by an endpoint that couldn't be assessed, or by an inconclusive check, so status 0 doesn't mean every endpoint passed")
+	fs.StringVar(&f.failOn, "fail-on", "", "exit with status 2 if any endpoint meets one of these comma-separated `CONDITIONS`: amber or reconfigure (RECONFIGURE or worse), red or upgrade (UPGRADE), legacy (TLS 1.0/1.1 enabled), p256-ca (the certificate chain has, or for its root looks to have, an ECDSA P-256 CA key, which Chrome plans to distrust from "+assess.ChromeP256Distrust+"). A condition is never met by an endpoint that couldn't be assessed, or by an inconclusive check, so status 0 doesn't mean every endpoint passed")
 	fs.BoolVar(&f.noProgress, "no-progress", false, "don't show the progress bar and running results on a terminal")
 	fs.BoolVarP(&f.quiet, "quiet", "q", false, "only report errors on standard error")
 	fs.BoolVarP(&f.verbose, "verbose", "v", false, "explain each endpoint that couldn't be assessed")

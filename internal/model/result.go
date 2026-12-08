@@ -102,6 +102,57 @@ type Result struct {
 	// beyond the status itself, for internal/assess. It isn't part of the
 	// output.
 	Cause Cause `json:"-"`
+
+	// CertKeys is what the served certificate chain shows about ECDSA
+	// P-256 keys, for internal/assess. It isn't part of the output: the
+	// reason carries it.
+	CertKeys CertKeys `json:"-"`
+}
+
+// CAKeyFinding says what a served certificate chain shows about ECDSA P-256
+// CA keys, which Chrome plans to stop trusting. The values are ordered
+// from weakest to strongest, so the strongest of several findings is
+// their maximum.
+type CAKeyFinding int
+
+const (
+	// CAKeyNone: no P-256 CA key was found (or there was no chain to look at).
+	CAKeyNone CAKeyFinding = iota
+	// CAKeyRootInferred: the key that signed the topmost served CA
+	// certificate, usually the root's, looks P-256 from that signature.
+	CAKeyRootInferred
+	// CAKeyHigher: a served CA certificate above the issuing CA has a
+	// P-256 key. Chrome may build a path that avoids it.
+	CAKeyHigher
+	// CAKeyIssuingInferred: the issuing CA's certificate wasn't served,
+	// and the server certificate's signature says its key is P-256.
+	CAKeyIssuingInferred
+	// CAKeyIssuing: the issuing CA's served certificate has a P-256 key.
+	// Every path Chrome could build goes through it.
+	CAKeyIssuing
+)
+
+func (f CAKeyFinding) String() string {
+	switch f {
+	case CAKeyNone:
+		return "none"
+	case CAKeyRootInferred:
+		return "root inferred"
+	case CAKeyHigher:
+		return "higher"
+	case CAKeyIssuingInferred:
+		return "issuing inferred"
+	case CAKeyIssuing:
+		return "issuing"
+	}
+	return "unknown"
+}
+
+// CertKeys is what one handshake's served chain shows about ECDSA P-256
+// keys.
+type CertKeys struct {
+	CA       CAKeyFinding // the strongest finding about CA keys
+	LeafP256 bool         // the server certificate's own key is ECDSA P-256
 }
 
 // Cause refines a Status, so the assessment never has to read meaning

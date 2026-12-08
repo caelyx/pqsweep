@@ -227,6 +227,15 @@ func (t *tableWriter) Flush(fin Finish) error {
 	if cut {
 		note(cutNote(t.o.FullOutputs), " ")
 	}
+	p256CA := 0 // every result, shown or not, as in the summary
+	for _, r := range t.rs {
+		if assess.HasP256CA(r) {
+			p256CA++
+		}
+	}
+	if s := assess.P256CASummary(p256CA); s != "" {
+		note(s, "")
+	}
 	note(assess.Caveat, "") // what no verdict covers; the wording is the assessment's
 	_, err := io.WriteString(t.w, b.String())
 	return err
