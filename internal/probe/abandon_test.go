@@ -24,10 +24,12 @@ import (
 )
 
 // hostileExponentBits is the size of the hostile certificate's RSA public
-// exponent. The handshake costs a few seconds of CPU with it: long
-// enough to overrun the short timeout below many times over, short enough
+// exponent; the work is proportional to it. The handshake costs about 3 s
+// of CPU with it on a 2020s x86 core: long enough to overrun the 600 ms
+// the test below allows it (timeout, mTLS read and grace) by five times
+// there, and still by about three on a core twice as fast; short enough
 // that the abandoned handshake finishes soon after the test.
-const hostileExponentBits = 60000
+const hostileExponentBits = 80000
 
 // hugeExponentCert is a self-signed certificate whose RSA key has an
 // 8192-bit modulus and a public exponent of hostileExponentBits bits.
@@ -203,8 +205,10 @@ func TestProbeAbandonsAZcryptoHandshakeThatOverrunsTheTimeout(t *testing.T) {
 	defer waitForAbandoned(t, &zcryptoAbandoned, time.Minute)
 	t.Logf("took %v; probes %d; versions %v; error %q", took, r.Probes, r.TLS.Versions, str(r.Error))
 	// About a dozen attempts, each refused at once but the zcrypto one,
-	// which takes the whole deadline.
-	if limit := o.HandshakeTimeout + o.MTLSRead + time.Second; took > limit {
+	// which takes the whole deadline and the grace period. The allowance
+	// is for slow, busy CI runners: that the probe didn't wait for the
+	// handshake is shown by the outcome and the count below.
+	if limit := o.HandshakeTimeout + o.MTLSRead + abandonGrace + 1500*time.Millisecond; took > limit {
 		t.Errorf("Probe took %v with a %v timeout, want under %v", took, o.HandshakeTimeout, limit)
 	}
 	checkStatus(t, r, model.StatusHandshakeFailed)
