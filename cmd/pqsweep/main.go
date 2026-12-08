@@ -655,11 +655,13 @@ func versionString() string {
 }
 
 // fullOutputs names the files that keep every record, for the table's note.
+// The paths are the operator's, but they reach the terminal on standard
+// output, so control characters in them are escaped as in messages.
 func fullOutputs(csvPath, jsonlPath string) string {
 	var files []string
 	for _, p := range []string{csvPath, jsonlPath} {
 		if p != "" {
-			files = append(files, p)
+			files = append(files, model.SafeText(p))
 		}
 	}
 	return strings.Join(files, " and ")

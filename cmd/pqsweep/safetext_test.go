@@ -111,3 +111,17 @@ func TestMessagesEscapeControlCharacters(t *testing.T) {
 		t.Errorf("stderr %q; want the warning to name the file with visible escapes", o.stderr)
 	}
 }
+
+// The table's notes name the --csv and -o files; a control character in a
+// path doesn't reach the terminal that way either.
+func TestTableNoteEscapesOutputPaths(t *testing.T) {
+	addr := tlsServer(t, &tls.Config{MaxVersion: tls.VersionTLS12})
+	csvPath := t.TempDir() + "/r\x1b]8;;https:evil.test\x07click\x1b]8;;\x07\x1b[2J.csv"
+	o := invoke(t, invocation{args: []string{"--csv", csvPath, addr}, stdoutTTY: true, stdoutWidth: 60, env: map[string]string{"NO_COLOR": "1"}})
+	if o.code != exitOK {
+		t.Fatalf("exit %d, stderr %q", o.code, o.stderr)
+	}
+	if hasUnsafe(strings.ReplaceAll(o.stdout, "\n", "")) || !strings.Contains(o.stdout, `\x1b[2J.csv`) {
+		t.Errorf("stdout %q; want the note to name the file with visible escapes", o.stdout)
+	}
+}
