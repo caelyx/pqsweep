@@ -15,9 +15,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"time"
-	"unicode/utf8"
 
+	"github.com/caelyx/pqsweep/internal/extool"
 	"github.com/caelyx/pqsweep/internal/model"
 	"github.com/caelyx/pqsweep/internal/target"
 )
@@ -98,9 +97,6 @@ func lookTool(path, name, hint string) (string, error) {
 // architecture, tool version and a machine-id hash.
 const noUpdateCheck = "-duc"
 
-// toolWaitDelay bounds how long a cancelled tool's output may hold us.
-const toolWaitDelay = 2 * time.Second
-
 // runTool runs an external tool, passing each line of its standard output
 // to onLine as it arrives (lines may be any length); onLine reports whether
 // it could read the line. Cancelling ctx kills the tool's whole process
@@ -117,16 +113,16 @@ func runTool(ctx context.Context, path, name, hint string, warn func(string), on
 		return err
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.SysProcAttr = toolProcAttr()
-	cmd.Cancel = func() error { return killGroup(cmd.Process.Pid) }
-	cmd.WaitDelay = toolWaitDelay
-	stderr := &tailBuffer{max: 2048}
+	cmd.SysProcAttr = extool.ProcAttr()
+	cmd.Cancel = func() error { return extool.KillGroup(cmd.Process.Pid) }
+	cmd.WaitDelay = extool.WaitDelay
+	stderr := &extool.TailBuffer{Max: 2048}
 	cmd.Stderr = stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
 	}
-	// The parent-death signal (procattr_linux.go) is tied to the thread
+	// The parent-death signal (extool.ProcAttr, on Linux) is tied to the thread
 	// that starts the child, so stay on it until the child is done.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -195,25 +191,6 @@ func stderrSummary(text string, maxLines int) string {
 
 // sampleLen is how much of an unreadable line an error quotes.
 const sampleLen = 120
-
-// tailBuffer keeps the last max bytes written to it.
-type tailBuffer struct {
-	buf []byte
-	max int
-}
-
-func (t *tailBuffer) Write(p []byte) (int, error) {
-	t.buf = append(t.buf, p...)
-	if over := len(t.buf) - t.max; over > 0 {
-		for over < len(t.buf) && !utf8.RuneStart(t.buf[over]) {
-			over++ // don't start the tail in the middle of a character
-		}
-		t.buf = append([]byte("…"), t.buf[over:]...)
-	}
-	return len(p), nil
-}
-
-func (t *tailBuffer) String() string { return string(t.buf) }
 
 // nameCollector turns JSON Lines with a "host" field (subfinder and dnsx)
 // into normalised, de-duplicated Names. Only plain host names at or under

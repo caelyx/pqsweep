@@ -1,6 +1,6 @@
 //go:build !unix
 
-package discover
+package extool
 
 import "syscall"
 
@@ -10,6 +10,6 @@ import "syscall"
 // one message that says so, instead of a list of missing syscalls.
 const _ = pqsweep_supports_macOS_and_Linux_only__on_Windows_use_WSL
 
-func toolProcAttr() *syscall.SysProcAttr { return nil }
+func ProcAttr() *syscall.SysProcAttr { return nil }
 
-func killGroup(int) error { return nil }
+func KillGroup(int) error { return nil }
