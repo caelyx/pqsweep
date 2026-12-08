@@ -220,3 +220,24 @@ func TestCAKeyFindingMarshalsAsSnakeCase(t *testing.T) {
 		t.Error("an unknown finding marshalled without an error")
 	}
 }
+
+// A record pqsweep wrote reads back into a Result, cross-check included.
+func TestResultRoundTripsWithACrossCheck(t *testing.T) {
+	in := opensslResult()
+	in.Assessment = assess.Assess(in)
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out Result
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if *out.OpenSSLChain.P256CA != *in.OpenSSLChain.P256CA || out.OpenSSLChain.Certs[1] != in.OpenSSLChain.Certs[1] {
+		t.Errorf("read back %+v", out.OpenSSLChain)
+	}
+	var f CAKeyFinding
+	if err := f.UnmarshalText([]byte("higher up")); err == nil {
+		t.Error("an unknown finding was accepted")
+	}
+}

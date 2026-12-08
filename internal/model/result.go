@@ -168,6 +168,17 @@ func (f CAKeyFinding) MarshalText() ([]byte, error) {
 	return nil, fmt.Errorf("invalid CA key finding %d", int(f))
 }
 
+// UnmarshalText reads a finding as MarshalText writes it.
+func (f *CAKeyFinding) UnmarshalText(b []byte) error {
+	for v := CAKeyNone; v <= CAKeyIssuing; v++ {
+		if t, _ := v.MarshalText(); bytes.Equal(t, b) {
+			*f = v
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid CA key finding %q", string(b))
+}
+
 // CertKeys is what one handshake's served chain shows about ECDSA P-256
 // keys.
 type CertKeys struct {
