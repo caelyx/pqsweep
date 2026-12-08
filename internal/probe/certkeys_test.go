@@ -249,6 +249,55 @@ func TestCertKeysPathBuilding(t *testing.T) {
 	}
 }
 
+// A CA served in two copies, self-signed and cross-signed (or cross-signed
+// twice), gives the same finding whichever order they are sent in: every
+// path up from the server certificate counts, and the strongest finding
+// wins.
+func TestCertKeysDoesNotDependOnTheOrderOfACAsCopies(t *testing.T) {
+	p256Root := issue(t, "Old P-256 root", kP256, nil, true) // not served
+	rsaRoot := issue(t, "RSA root", kRSA, nil, true)         // not served
+	p256Served := issue(t, "Served P-256 root", kP256, nil, true)
+	intKey := newKey(t, kP384)
+	self := issueFor(t, "Issuing CA", intKey, nil, true)
+	byP256 := issueFor(t, "Issuing CA", intKey, p256Root, true)
+	byRSA := issueFor(t, "Issuing CA", intKey, rsaRoot, true)
+	byServed := issueFor(t, "Issuing CA", intKey, p256Served, true)
+	leaf := issue(t, "www.example.com", kP384, self, false)
+
+	cases := []struct {
+		name   string
+		copies []*node
+		want   model.CAKeyFinding
+	}{
+		{"self-signed and cross-signed by an unserved P-256 root", []*node{self, byP256}, model.CAKeyRootInferred},
+		{"cross-signed by an unserved RSA root and an unserved P-256 root", []*node{byRSA, byP256}, model.CAKeyRootInferred},
+		{"self-signed and cross-signed by an unserved RSA root", []*node{self, byRSA}, model.CAKeyNone},
+		{"self-signed and cross-signed by a served P-256 root", []*node{self, byServed, p256Served}, model.CAKeyHigher},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fwd := served(append([]*node{leaf}, c.copies...)...)
+			rev := []*x509.Certificate{leaf.cert}
+			for i := len(c.copies) - 1; i >= 0; i-- {
+				rev = append(rev, c.copies[i].cert)
+			}
+			for _, chain := range [][]*x509.Certificate{fwd, rev} {
+				if got := certKeys(chain).CA; got != c.want {
+					t.Errorf("served in order %v: CA = %v, want %v", names(chain), got, c.want)
+				}
+			}
+		})
+	}
+}
+
+func names(chain []*x509.Certificate) []string {
+	var out []string
+	for _, c := range chain {
+		out = append(out, c.Subject.CommonName+" (by "+c.Issuer.CommonName+")")
+	}
+	return out
+}
+
 func sigDER(t *testing.T, r, s *big.Int) []byte {
 	t.Helper()
 	b, err := asn1.Marshal(struct{ R, S *big.Int }{r, s})

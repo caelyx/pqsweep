@@ -19,20 +19,23 @@ import (
 // certificate first: on the CAs, which Chrome plans to stop trusting, and
 // on the server certificate itself. Nothing is validated and nothing is
 // fetched: it reads the keys of the CA certificates the server sent, and
-// infers the curve of the one key it didn't send (usually the root's)
-// from that key's signature.
+// infers the curve of a key it didn't send (usually the root's) from that
+// key's signature.
 //
-// The path is built from the server certificate up, by name and
-// signature, so certificates sent out of order are put in order and ones
-// that aren't on the path are ignored.
+// Paths are built from the server certificate up, by name and signature,
+// so certificates sent out of order are put in order and ones that aren't
+// on a path are ignored. A CA can be sent in more than one copy, such as
+// self-signed and cross-signed by an older root: every path is followed,
+// and the strongest finding on any of them is reported, so the order the
+// copies were sent in doesn't matter.
 func certKeys(chain []*x509.Certificate) model.CertKeys {
 	var ck model.CertKeys
 	if len(chain) == 0 {
 		return ck
 	}
 	// A real chain has a handful of certificates. A hostile one can have
-	// hundreds with one name, and the walk costs up to one signature
-	// check per pair: only the first few are looked at.
+	// hundreds with one name, and finding issuers costs up to one
+	// signature check per pair: only the first few are looked at.
 	chain = chain[:min(len(chain), maxChainCerts)]
 	leaf := chain[0]
 	ck.LeafP256 = isP256(leaf.PublicKey)
@@ -40,36 +43,47 @@ func certKeys(chain []*x509.Certificate) model.CertKeys {
 		return ck // no CA: it isn't trusted by default anyway
 	}
 	note := func(f model.CAKeyFinding) { ck.CA = max(ck.CA, f) }
-	used := make([]bool, len(chain))
-	used[0] = true
-	cur := leaf
-	for depth := 1; ; depth++ {
-		i := issuerIndex(chain, used, cur)
-		if i < 0 {
+	// A breadth-first walk over the served certificates that are on some
+	// path up from the server certificate (index 0), each visited once at
+	// its least depth, which gives its strongest finding. A self-signed CA
+	// ends a path.
+	depth := make([]int, len(chain)) // 0: not reached (the server certificate is never revisited)
+	queue := []int{0}
+	for len(queue) > 0 {
+		c := queue[0]
+		queue = queue[1:]
+		cur := chain[c]
+		issuers := issuersOf(chain, cur)
+		if len(issuers) == 0 {
 			// cur's issuer wasn't served. Its key signed cur.
 			if signedByP256(cur) {
-				if depth == 1 {
+				if depth[c] == 0 {
 					note(model.CAKeyIssuingInferred)
 				} else {
 					note(model.CAKeyRootInferred)
 				}
 			}
-			return ck
+			continue
 		}
-		used[i] = true
-		ca := chain[i]
-		if isP256(ca.PublicKey) {
-			if depth == 1 {
-				note(model.CAKeyIssuing)
-			} else {
-				note(model.CAKeyHigher)
+		for _, i := range issuers {
+			if depth[i] != 0 {
+				continue
+			}
+			depth[i] = depth[c] + 1
+			ca := chain[i]
+			if isP256(ca.PublicKey) {
+				if depth[i] == 1 {
+					note(model.CAKeyIssuing)
+				} else {
+					note(model.CAKeyHigher)
+				}
+			}
+			if !selfSigned(ca) {
+				queue = append(queue, i)
 			}
 		}
-		if selfSigned(ca) {
-			return ck
-		}
-		cur = ca
 	}
+	return ck
 }
 
 // ChainKeys is certKeys, for the --openssl cross-check: OpenSSL's copy of
@@ -81,26 +95,29 @@ func ChainKeys(chain []*x509.Certificate) model.CertKeys { return certKeys(chain
 const MaxChainCerts = maxChainCerts
 
 // maxChainCerts is the most served certificates certKeys looks at,
-// server certificate included. It bounds the walk to about 120 signature
-// checks. Leaving later certificates out can't make a finding stronger:
-// the walk then stops early, and what it infers from the last signature
-// it reached is still about the key that made that signature.
+// server certificate included. Each certificate's issuers are looked for
+// once, so this bounds the work to 240 signature checks (one per ordered
+// pair of certificates with matching names) and 16 self-signature checks.
+// Leaving later certificates out can't make a finding stronger: a path
+// then stops early, and what is inferred from the last signature it
+// reached is still about the key that made that signature.
 const maxChainCerts = 16
 
-// issuerIndex returns the index of the unused certificate in chain that
-// issued c, or -1: a CA certificate whose subject is c's issuer and whose
-// key verifies c's signature.
-func issuerIndex(chain []*x509.Certificate, used []bool, c *x509.Certificate) int {
-	for i, cand := range chain {
-		if used[i] || !bytes.Equal(cand.RawSubject, c.RawIssuer) {
+// issuersOf returns the indexes of the certificates in chain, other than
+// the server certificate, that issued c: CA certificates whose subject is
+// c's issuer and whose key verifies c's signature.
+func issuersOf(chain []*x509.Certificate, c *x509.Certificate) []int {
+	var out []int
+	for i, cand := range chain[1:] {
+		if cand == c || !bytes.Equal(cand.RawSubject, c.RawIssuer) {
 			continue
 		}
 		// CheckSignatureFrom also refuses a parent that isn't a CA.
 		if verified(c, cand.PublicKey, c.CheckSignatureFrom(cand)) {
-			return i
+			out = append(out, i+1)
 		}
 	}
-	return -1
+	return out
 }
 
 // selfSigned reports whether c names itself as its issuer and its own key
