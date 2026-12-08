@@ -232,6 +232,7 @@ func PlanNames(ctx context.Context, ts []model.Target, o NameOptions) ([]Job, er
 		js := nameJobs(n, lookups[i], o, checks)
 		if o.Verify != nil {
 			js = o.Verify.replan(ctx, n, lookups[i], js, o, checks)
+			o.Verify.remember(h, lookups[i].Addrs, js)
 		}
 		jobs = append(jobs, js...)
 	}

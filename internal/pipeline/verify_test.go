@@ -302,6 +302,92 @@ func TestVerifyDNSRejectsAddressesThatArentTheNames(t *testing.T) {
 	}
 }
 
+// With --all-ips, an address the second resolver gives that the
+// configured resolver gave too is already planned: it isn't planned
+// again, at planning or after probing.
+func TestVerifyDNSDoesntPlanAnAddressTwice(t *testing.T) {
+	v, _, _ := newTestVerifier(fakeResolver{"h.example.org": lookup("198.51.100.5"), "g.example.org": lookup("198.51.100.7")})
+	res := fakeResolver{"h.example.org": lookup("146.112.61.104", "198.51.100.5"), "g.example.org": lookup("203.0.113.66", "198.51.100.7")}
+	jobs, err := PlanNames(context.Background(), targets(t, "h.example.org", "g.example.org"), NameOptions{
+		Resolver: res, Ports: []uint16{443}, MadeUpLabel: madeUp, Verify: v, AllIPs: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := byKey(t, jobs) // fails on a duplicate
+	note := verifyServer + " answered 198.51.100.5 (already planned from the configured resolver's answer), so it wasn't probed"
+	if b := m["h.example.org 146.112.61.104 443"].Base; b.Status != model.StatusIntercepted || b.Interception.VerifyDNS != note {
+		t.Errorf("block page: %s %+v", b.Status, b.Interception)
+	}
+	if b := m["h.example.org 198.51.100.5 443"].Base; b.Status != "" || b.DNS != nil {
+		t.Errorf("configured answer: %s %+v", b.Status, b.DNS)
+	}
+	if len(jobs) != 4 {
+		t.Errorf("jobs %v", keys(m))
+	}
+	// After probing: g.example.org's 203.0.113.66 was a suspect group.
+	r := servedResult(served{"g.example.org", "203.0.113.66", "Portal", "p", model.No})
+	r.Source = model.SourceInput
+	now, again := v.Recheck(context.Background(), []model.Result{intercept(r, model.Interception{Kind: model.InterceptSharedCert, Names: 12})}, NameOptions{AllIPs: true})
+	if len(again) != 0 || len(now) != 1 || now[0].Status != model.StatusIntercepted ||
+		now[0].Interception.VerifyDNS != verifyServer+" answered 198.51.100.7 (already planned from the configured resolver's answer), so it wasn't probed" {
+		t.Errorf("after probing: %d jobs, %+v", len(again), now)
+	}
+}
+
+// When the second resolver says a name doesn't exist, but the configured
+// resolver also gave it an address that isn't suspect (another address
+// family, say), that address is probed as planned, and the name isn't
+// also reported as nxdomain: the two resolvers disagree, so the suspect
+// records stay intercepted, saying what the second one said.
+func TestVerifyDNSNXDomainDoesntContradictAProbe(t *testing.T) {
+	v, _, _ := newTestVerifier(fakeResolver{})
+	res := fakeResolver{"h.example.org": lookup("146.112.61.104", "2001:db8::5"), "g.example.org": lookup("203.0.113.66", "2001:db8::7")}
+	jobs, err := PlanNames(context.Background(), targets(t, "h.example.org", "g.example.org"), NameOptions{
+		Resolver: res, Ports: []uint16{443}, MadeUpLabel: madeUp, Verify: v,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := byKey(t, jobs)
+	note := verifyServer + " says no such host, but the configured resolver also answered 2001:db8::5, which has its own record"
+	if b := m["h.example.org 146.112.61.104 443"].Base; b.Status != model.StatusIntercepted || b.Interception.VerifyDNS != note {
+		t.Errorf("block page: %v %s %+v", keys(m), b.Status, b.Interception)
+	}
+	if b := m["h.example.org 2001:db8::5 443"].Base; b.Status != "" {
+		t.Errorf("other family: %s", b.Status)
+	}
+	if _, ok := m["h.example.org  443"]; ok || len(jobs) != 4 {
+		t.Errorf("jobs %v; want no nxdomain record beside the probe", keys(m))
+	}
+	// After probing: the same rule.
+	r := servedResult(served{"g.example.org", "203.0.113.66", "Portal", "p", model.No})
+	now, again := v.Recheck(context.Background(), []model.Result{intercept(r, model.Interception{Kind: model.InterceptSharedCert, Names: 12})}, NameOptions{})
+	if len(again) != 0 || len(now) != 1 || now[0].Status != model.StatusIntercepted ||
+		now[0].Interception.VerifyDNS != verifyServer+" says no such host, but the configured resolver also answered 2001:db8::7, which has its own record" {
+		t.Errorf("after probing: %d jobs, %+v", len(again), now)
+	}
+}
+
+// After probing, dns.configured_answer is the configured resolver's whole
+// answer, not only the address that was probed.
+func TestVerifyDNSRecordsTheWholeConfiguredAnswer(t *testing.T) {
+	v, _, _ := newTestVerifier(fakeResolver{"g.example.org": lookup("198.51.100.6")})
+	res := fakeResolver{"g.example.org": lookup("203.0.113.66", "203.0.113.67")}
+	if _, err := PlanNames(context.Background(), targets(t, "g.example.org"), NameOptions{
+		Resolver: res, Ports: []uint16{443}, MadeUpLabel: madeUp, Verify: v,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := servedResult(served{"g.example.org", "203.0.113.66", "Portal", "p", model.No})
+	r.Source = model.SourceInput
+	_, again := v.Recheck(context.Background(), []model.Result{intercept(r, model.Interception{Kind: model.InterceptSharedCert, Names: 12})}, NameOptions{})
+	if len(again) != 1 || again[0].Endpoint.IP != netip.MustParseAddr("198.51.100.6") ||
+		!slices.Equal(again[0].Base.DNS.ConfiguredAnswer, []string{"203.0.113.66", "203.0.113.67"}) {
+		t.Errorf("jobs %+v", again)
+	}
+}
+
 func TestParseVerifyDNS(t *testing.T) {
 	for in, want := range map[string]string{"192.0.2.53": "192.0.2.53:53", "192.0.2.53:5353": "192.0.2.53:5353", "2001:db8::53": "[2001:db8::53]:53"} {
 		if got, err := ParseVerifyDNS(in); err != nil || got != want {
