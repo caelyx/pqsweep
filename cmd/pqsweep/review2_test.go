@@ -81,7 +81,8 @@ func TestNothingAssessedWithHiddenRowsSaysHowToSeeThem(t *testing.T) {
 }
 
 func TestLargeSweepTipMentionsQuick(t *testing.T) {
-	o := invokeCancelled(t, []string{"--max-hosts", "100000", "127.0.0.0/19"})
+	// Interrupted once the tip is given: nothing is dispatched.
+	o := invoke(t, invocation{cancelOn: "tip:", args: []string{"--max-hosts", "100000", "127.0.0.0/19"}})
 	if !strings.Contains(o.stderr, "--quick") {
 		t.Errorf("stderr %q", o.stderr)
 	}

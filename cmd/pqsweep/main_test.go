@@ -71,6 +71,7 @@ func silentServer(t *testing.T) string {
 type invocation struct {
 	args        []string
 	stdin       string
+	stdinR      io.Reader // replaces stdin, e.g. one that never ends
 	env         map[string]string
 	stdoutTTY   bool
 	stdoutWidth int // the terminal's width in columns, if stdoutTTY
@@ -78,6 +79,22 @@ type invocation struct {
 	stdinTTY    bool
 	ctx         context.Context
 	stdoutW     io.Writer // replaces the captured stdout, e.g. one that fails
+	cancelOn    string    // interrupt the run as soon as stderr has this
+}
+
+// cancelWriter interrupts the run once what is written to it contains a
+// string.
+type cancelWriter struct {
+	w      io.Writer
+	on     string
+	cancel context.CancelFunc
+}
+
+func (c cancelWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), c.on) {
+		c.cancel()
+	}
+	return c.w.Write(p)
 }
 
 type outcome struct {
@@ -96,9 +113,20 @@ func invoke(t *testing.T, inv invocation) outcome {
 	if inv.stdoutW != nil {
 		out = inv.stdoutW
 	}
+	var errW io.Writer = &stderr
+	if inv.cancelOn != "" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		errW = cancelWriter{&stderr, inv.cancelOn, cancel}
+	}
+	var in io.Reader = strings.NewReader(inv.stdin)
+	if inv.stdinR != nil {
+		in = inv.stdinR
+	}
 	env := func(k string) string { return inv.env[k] }
 	args := append([]string{"--connect-timeout", "1s", "--timeout", "2s"}, inv.args...)
-	code := run(ctx, args, strings.NewReader(inv.stdin), out, &stderr, env,
+	code := run(ctx, args, in, out, errW, env,
 		terminals{stdout: inv.stdoutTTY, stderr: inv.stderrTTY, stdin: inv.stdinTTY, width: func() int { return inv.stdoutWidth }})
 	return outcome{code, stdout.String(), stderr.String()}
 }

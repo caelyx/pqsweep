@@ -20,6 +20,8 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -200,9 +202,46 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return usage(errors.New("no targets given; e.g. pqsweep www.example.com, or pqsweep -f targets.txt"))
 	}
 
+	// From here on the first signal is acknowledged at once, whatever the
+	// run is doing. The notice runs on its own goroutine; settleNotice
+	// waits for it if it has started, so it comes before what follows it.
+	var probing atomic.Bool
+	noticeDone := make(chan struct{})
+	stopNotice := context.AfterFunc(ctx, func() {
+		defer close(noticeDone)
+		live.Interrupted()
+		if probing.Load() {
+			log.Warn(fmt.Sprintf("interrupted: finishing the probes already running (up to %s); press Ctrl-C again to stop now, which discards the table and CSV (JSON Lines already written are kept)", f.timeout))
+		} else {
+			log.Warn("interrupted: stopping; press Ctrl-C again to stop now")
+		}
+	})
+	settleNotice := sync.OnceFunc(func() {
+		if !stopNotice() {
+			<-noticeDone
+		}
+	})
+	defer settleNotice()
+	// A usage error is written straight to stderr, so after the notice.
+	usageNow := usage
+	usage = func(err error) int {
+		settleNotice()
+		return usageNow(err)
+	}
+	// interruptedEarly ends a run interrupted before its outputs are open.
+	interruptedEarly := func() int {
+		live.Stop()
+		settleNotice()
+		log.Warn("interrupted before any endpoint was probed")
+		return exitAborted
+	}
+
 	// Inputs.
-	targets, invalid, err := readTargets(fs.Args(), f.file, stdin, tty.stdin, log, f.strict)
+	targets, invalid, err := readTargets(ctx, fs.Args(), f.file, stdin, tty.stdin, log, f.strict)
 	if err != nil {
+		if ctx.Err() != nil {
+			return interruptedEarly()
+		}
 		return usage(err)
 	}
 	if err := target.CheckLimits(targets, ports, f.maxHosts, f.force); err != nil {
@@ -242,6 +281,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	var openssl opensslchain.Tool
 	if f.openssl {
 		if openssl, err = opensslchain.Find(ctx, opensslCandidates); err != nil {
+			if ctx.Err() != nil {
+				return interruptedEarly()
+			}
 			return usage(err)
 		}
 		log.Info(fmt.Sprintf("--openssl: cross-checking served certificate chains with %s (%s)", openssl.Path, openssl.Version))
@@ -291,12 +333,22 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return usage(err)
 	}
 	start := time.Now()
+	// abort ends a run that stopped before any endpoint was probed: a
+	// signal, or an error while enumerating or prescanning.
 	abort := func(err error) int {
 		live.Stop() // before the table goes to the same terminal
-		log.Error(err.Error())
-		// The summary says which it was: a signal, or the error just logged.
+		settleNotice()
+		// The summary says which it was: a signal, or the error logged.
 		signalled := ctx.Err() != nil
+		if signalled {
+			log.Debug(err.Error())
+		} else {
+			log.Error(err.Error())
+		}
 		outs.finish(report.Finish{Elapsed: time.Since(start), Interrupted: signalled, Failed: !signalled})
+		if signalled {
+			log.Warn("interrupted before any endpoint was probed")
+		}
 		return exitAborted
 	}
 	// refuse is for a plan that turns out too large once names have been
@@ -337,6 +389,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	nameJobs, err := pipeline.PlanNames(ctx, targets, nameOpts)
 	if errors.Is(err, pipeline.ErrTooLarge) {
 		return refuse(err)
+	}
+	if err == nil {
+		// Lookups cut short by a signal: the plan isn't the one asked for.
+		err = ctx.Err()
 	}
 	if err != nil {
 		return abort(err)
@@ -387,20 +443,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
-	// The notice runs on its own goroutine; if it has started, wait for it
-	// before returning, so nothing is written to stderr after run ends.
-	noticeDone := make(chan struct{})
-	stopNotice := context.AfterFunc(ctx, func() {
-		defer close(noticeDone)
-		live.Interrupted()
-		log.Warn(fmt.Sprintf("interrupted: finishing the probes already running (up to %s); press Ctrl-C again to stop now, which discards the table and CSV (JSON Lines already written are kept)", f.timeout))
-	})
-	defer func() {
-		if !stopNotice() {
-			<-noticeDone
-		}
-	}()
 
+	probing.Store(true)
 	live.Start(count)
 	assessed, hidden, failed := 0, 0, false
 	// Every record reaches the outputs, the live view and --fail-on
@@ -497,6 +541,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	live.Held(0)
 	live.Stop()
+	settleNotice()
 	// A run cut short without a signal was stopped by a failed output.
 	signalled := ctx.Err() != nil
 	outs.finish(report.Finish{Elapsed: time.Since(start), Interrupted: interrupted && signalled, Failed: interrupted && !signalled})
@@ -669,25 +714,48 @@ func fileError(flag, path string, err error) error {
 
 // readTargets merges command-line targets with the targets file. Invalid
 // targets are logged and skipped, or are fatal with --strict.
-func readTargets(args []string, file string, stdin io.Reader, stdinTTY bool, log *slog.Logger, strict bool) ([]model.Target, int, error) {
-	var r io.Reader
-	name := file
-	switch file {
-	case "":
-	case "-":
-		r, name = stdin, "standard input"
-		if stdinTTY {
+func readTargets(ctx context.Context, args []string, file string, stdin io.Reader, stdinTTY bool, log *slog.Logger, strict bool) ([]model.Target, int, error) {
+	var targets []model.Target
+	var errs []error
+	if file == "" {
+		targets, errs = target.Collect(args, nil, "")
+	} else {
+		if file == "-" && stdinTTY {
 			log.Info("reading targets from standard input (press Ctrl-D to finish)")
 		}
-	default:
-		fh, err := os.Open(file)
-		if err != nil {
-			return nil, 0, fileError("--file", file, err)
+		// Opening and reading can wait indefinitely (a terminal, a pipe or a
+		// named pipe), so they are done aside, and a signal stops the run
+		// at once. Whatever is still waiting ends with pqsweep.
+		type read struct {
+			targets []model.Target
+			errs    []error
+			err     error
 		}
-		defer fh.Close()
-		r = fh
+		done := make(chan read, 1)
+		go func() {
+			r, name := stdin, "standard input"
+			if file != "-" {
+				fh, err := os.Open(file)
+				if err != nil {
+					done <- read{err: fileError("--file", file, err)}
+					return
+				}
+				defer fh.Close()
+				r, name = fh, file
+			}
+			ts, es := target.Collect(args, r, name)
+			done <- read{targets: ts, errs: es}
+		}()
+		select {
+		case r := <-done:
+			if r.err != nil {
+				return nil, 0, r.err
+			}
+			targets, errs = r.targets, r.errs
+		case <-ctx.Done():
+			return nil, 0, ctx.Err()
+		}
 	}
-	targets, errs := target.Collect(args, r, name)
 	for _, e := range errs {
 		log.Warn(e.Error())
 	}
