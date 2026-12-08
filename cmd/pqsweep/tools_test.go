@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"crypto/tls"
 	"os"
 	"path/filepath"
@@ -106,9 +105,8 @@ func TestPrescanFlagErrors(t *testing.T) {
 }
 
 func TestLargeSweepSuggestsPrescan(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // nothing is dispatched
-	o := invoke(t, invocation{ctx: ctx, args: []string{"127.0.0.0/19"}})
+	// Interrupted once the tip is given: nothing is dispatched.
+	o := invoke(t, invocation{cancelOn: "tip:", args: []string{"127.0.0.0/19"}})
 	if !strings.Contains(o.stderr, "--prescan") {
 		t.Errorf("no prescan tip for 8,192 addresses: %q", o.stderr)
 	}

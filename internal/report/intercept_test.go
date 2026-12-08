@@ -37,8 +37,8 @@ func TestTableNamesInterceptedGroups(t *testing.T) {
 	}
 }
 
-// The CSV has resolver and covers_name, just before scanned_at;
-// covers_name is empty where it doesn't apply.
+// The CSV has resolver and covers_name, just after scanned_at (v0.1.0's
+// last column); covers_name is empty where it doesn't apply.
 func TestCSVHasResolverAndCoversName(t *testing.T) {
 	var buf bytes.Buffer
 	w := NewCSV(&buf, CSVOptions{})
@@ -54,10 +54,10 @@ func TestCSVHasResolverAndCoversName(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimPrefix(buf.String(), "\xef\xbb\xbf"), "\r\n")
-	if !strings.HasSuffix(lines[0], ",cname_chain,resolver,covers_name,scanned_at") {
+	if !strings.Contains(lines[0], ",cname_chain,scanned_at,resolver,covers_name") {
 		t.Errorf("header %q", lines[0])
 	}
-	if !strings.Contains(lines[1], ",192.0.2.53:53,no,") || !strings.Contains(lines[2], ",,,0001-01-01") {
+	if !strings.Contains(lines[1], ",0001-01-01T00:00:00Z,192.0.2.53:53,no") || !strings.Contains(lines[2], ",0001-01-01T00:00:00Z,,") {
 		t.Errorf("rows:\n%s\n%s", lines[1], lines[2])
 	}
 }

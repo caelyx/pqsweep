@@ -67,6 +67,7 @@ func okResult() Result {
 			SHA256:       "3f9a",
 			CoversName:   ptr(Yes),
 		},
+		CertKeys:   CertKeys{LeafP256: true}, // as Cert.PublicKeyAlg says
 		DNS:        &DNSInfo{Resolver: "system"},
 		Probes:     9,
 		DurationMS: 812,

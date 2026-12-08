@@ -113,8 +113,8 @@ type Result struct {
 	Cause Cause `json:"-"`
 
 	// CertKeys is what the served certificate chain shows about ECDSA
-	// P-256 keys, for internal/assess. It isn't part of the output: the
-	// reason carries it.
+	// P-256 keys, for internal/assess. It isn't part of the output: an
+	// assessed endpoint's assessment carries it.
 	CertKeys CertKeys `json:"-"`
 
 	// Interception is the evidence that the DNS answer for the name
@@ -124,6 +124,26 @@ type Result struct {
 	// at an address inside --scope: the results stand, and the summary
 	// names the group. It isn't part of the output: the reason carries it.
 	Interception *Interception `json:"-"`
+
+	// Zcrypto says whether zcrypto probes of the endpoint were cut short,
+	// for the warning at the end of a run and the table summary. It isn't
+	// part of the output: the record's error gives the same causes.
+	Zcrypto ZcryptoCutShort `json:"-"`
+}
+
+// ZcryptoCutShort says how zcrypto probes of an endpoint were cut short.
+// zcrypto does CPU work that no deadline interrupts, so a handshake that
+// overruns the timeout is abandoned and left to finish, and while too many
+// abandoned handshakes are still running, new zcrypto probes of every
+// endpoint are declined. Either leaves those probes inconclusive.
+type ZcryptoCutShort struct {
+	// Abandoned: the endpoint's handshake made zcrypto overrun the
+	// timeout (possibly on purpose), and was abandoned. No more zcrypto
+	// probes of it were attempted.
+	Abandoned bool
+	// Declined: zcrypto probes of the endpoint weren't attempted, as too
+	// many abandoned handshakes were still running.
+	Declined bool
 }
 
 // CertFingerprint is the SHA-256 fingerprint of the server certificate
@@ -153,15 +173,16 @@ const (
 	// InterceptSharedCert: at least SuspectGroupMin names at one address
 	// and port were served one certificate that covers none of them.
 	InterceptSharedCert InterceptKind = iota + 1
-	// InterceptCertSignature: the certificate served is a known block
-	// page's.
-	InterceptCertSignature
 	// InterceptAddrSignature: the DNS answer is a known block-page
 	// address. Nothing was probed.
 	InterceptAddrSignature
 	// InterceptAnswersEverything: the resolver gave the same answer for a
 	// name that can't exist. Nothing was probed.
 	InterceptAnswersEverything
+	// InterceptSinkhole: the DNS answer is the unspecified address
+	// (0.0.0.0 or ::), which sinkhole filters give for names they block.
+	// Nothing was probed: a connection there reaches the scanning machine.
+	InterceptSinkhole
 )
 
 // Interception is the evidence behind status intercepted.
@@ -218,7 +239,7 @@ func (f CAKeyFinding) String() string {
 	return "unknown"
 }
 
-// MarshalText writes a finding as the --openssl cross-check reports it
+// MarshalText writes a finding as the output reports it
 // ("issuing_inferred").
 func (f CAKeyFinding) MarshalText() ([]byte, error) {
 	switch f {
@@ -310,6 +331,13 @@ type Assessment struct {
 	Tier           Tier            `json:"tier"`
 	TierRank       int             `json:"tier_rank"`
 	Reason         string          `json:"reason"`
+	// P256CA is the strongest finding about ECDSA P-256 CA keys in the
+	// served chain, the one the reason's CA note gives (CAKeyNone if
+	// none). ServerKeyP256 says whether the server certificate's own key
+	// is ECDSA P-256; NotTested if none was recorded. Both are nil (null)
+	// for an endpoint that wasn't assessed, which gets no notes.
+	P256CA        *CAKeyFinding `json:"p256_ca"`
+	ServerKeyP256 *TriState     `json:"server_key_p256"`
 
 	// Cause names why a NOT_ASSESSED endpoint wasn't assessed, in a word
 	// or two ("timeout", "closed"), for the table summary to group on.

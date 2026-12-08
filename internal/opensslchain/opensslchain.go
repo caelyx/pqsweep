@@ -31,6 +31,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/caelyx/pqsweep/internal/extool"
 	"github.com/caelyx/pqsweep/internal/model"
@@ -336,15 +337,16 @@ func (c *capped) Write(p []byte) (int, error) {
 func (c *capped) exceeded() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.full }
 func (c *capped) bytes() []byte  { c.mu.Lock(); defer c.mu.Unlock(); return c.buf.Bytes() }
 
-// certificates reads the CERTIFICATE PEM blocks in openssl's output, in
-// order, at most probe.MaxChainCerts of them. Everything else, including
-// the names openssl prints in its own format (which differs between
-// OpenSSL and LibreSSL), is ignored.
+// certificates reads the CERTIFICATE PEM blocks in the chain section of
+// openssl's output (chainSection), in order, at most probe.MaxChainCerts
+// of them. Everything else, including the names openssl prints in its own
+// format (which differs between OpenSSL and LibreSSL), is ignored.
 func certificates(out []byte) ([]*x509.Certificate, error) {
 	var chain []*x509.Certificate
+	section := chainSection(out)
 	for len(chain) < probe.MaxChainCerts {
 		var block *pem.Block
-		block, out = pem.Decode(out)
+		block, section = pem.Decode(section)
 		if block == nil {
 			break
 		}
@@ -363,9 +365,35 @@ func certificates(out []byte) ([]*x509.Certificate, error) {
 	return chain, nil
 }
 
-// maxName caps a subject or issuer as recorded: names are server-supplied
-// and can be kilobytes long.
-const maxName = 256
+// chainSection is the part of s_client's output that holds the chain the
+// server sent in the handshake: the lines after the first line that is
+// exactly "Certificate chain", up to the next line that is exactly "---".
+// OpenSSL and LibreSSL both print it so, as soon as the handshake is done.
+// Nothing after it is read: s_client goes on to print whatever the server
+// sends once the handshake is done, and certificates in that weren't
+// served in the handshake. openssl escapes line breaks in the names it
+// prints, so a name can't end the section early.
+func chainSection(out []byte) []byte {
+	var section []byte
+	in := false
+	for line := range bytes.Lines(out) {
+		l := string(bytes.TrimRight(line, "\r\n"))
+		switch {
+		case !in:
+			in = l == "Certificate chain"
+		case l == "---":
+			return section
+		default:
+			section = append(section, line...)
+		}
+	}
+	return section
+}
+
+// maxName caps a subject or issuer as recorded, in bytes: names are
+// server-supplied and can be kilobytes long. It is the probe's limit on
+// the names it records from a certificate.
+const maxName = 255
 
 // compare fills oc from openssl's chain, against r, pqsweep's record.
 func compare(oc *model.OpenSSLChain, r model.Result, chain []*x509.Certificate) {
@@ -400,11 +428,18 @@ func compare(oc *model.OpenSSLChain, r model.Result, chain []*x509.Certificate) 
 	}
 }
 
+// capName cuts s to at most maxName bytes and marks the cut with "…", as
+// the probe cuts the names it records. It cuts before a character, not
+// inside one, so valid UTF-8 stays valid.
 func capName(s string) string {
-	if r := []rune(s); len(r) > maxName {
-		return string(r[:maxName]) + "…"
+	if len(s) <= maxName {
+		return s
 	}
-	return s
+	cut := maxName
+	for cut > maxName-utf8.UTFMax && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 func fingerprint(c *x509.Certificate) string {

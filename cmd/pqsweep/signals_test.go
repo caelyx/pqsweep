@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -112,5 +114,106 @@ func TestKilledPqsweepTakesTheToolWithIt(t *testing.T) {
 	cmd.Wait()
 	if !gone(pids[0]) {
 		t.Errorf("naabu (%d) outlived a killed pqsweep", pids[0])
+	}
+}
+
+// lockedBuffer is a bytes.Buffer that a child's output can be copied into
+// while the test reads it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// shellStatus is the status a shell reports for a finished process: its
+// exit status, or 128 plus the number of the signal that killed it.
+func shellStatus(ps *os.ProcessState) int {
+	if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return 128 + int(ws.Signal())
+	}
+	return ps.ExitCode()
+}
+
+// A second signal, of any kind that stops a run, stops pqsweep at once
+// with the status a shell gives a process that signal killed: 130 for a
+// second Ctrl-C. A second SIGQUIT doesn't dump every goroutine's stack and
+// exit 2, the --fail-on status.
+func TestSecondSignalStopsAtOnce(t *testing.T) {
+	for _, sigs := range [][2]syscall.Signal{
+		{syscall.SIGINT, syscall.SIGINT},
+		{syscall.SIGTERM, syscall.SIGTERM},
+		{syscall.SIGHUP, syscall.SIGHUP},
+		{syscall.SIGQUIT, syscall.SIGQUIT},
+		{syscall.SIGTERM, syscall.SIGQUIT},
+		{syscall.SIGQUIT, syscall.SIGINT},
+	} {
+		t.Run(sigs[0].String()+", then "+sigs[1].String(), func(t *testing.T) {
+			// A server that accepts and never answers: after the first
+			// signal, pqsweep waits up to --timeout for the probe.
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			accepted := make(chan struct{}, 1)
+			go func() {
+				for {
+					c, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					defer c.Close()
+					select {
+					case accepted <- struct{}{}:
+					default:
+					}
+				}
+			}()
+			cmd := exec.Command(os.Args[0], "--timeout", "30s", "--format", "jsonl", ln.Addr().String())
+			cmd.Env = append(os.Environ(), "PQSWEEP_TEST_RUN_MAIN=1")
+			stderr := &lockedBuffer{}
+			cmd.Stderr = stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer cmd.Process.Kill()
+			select {
+			case <-accepted:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("no probe arrived; stderr: %s", stderr)
+			}
+			cmd.Process.Signal(sigs[0])
+			for deadline := time.Now().Add(10 * time.Second); !strings.Contains(stderr.String(), "press Ctrl-C again"); {
+				if time.Now().After(deadline) {
+					t.Fatalf("no notice after the first signal; stderr: %s", stderr)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			cmd.Process.Signal(sigs[1])
+			done := make(chan struct{})
+			go func() { cmd.Wait(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("still running 5 s after the second signal; stderr: %s", stderr)
+			}
+			if got, want := shellStatus(cmd.ProcessState), 128+int(sigs[1]); got != want {
+				t.Errorf("status %d, want %d; stderr: %s", got, want, stderr)
+			}
+			if strings.Contains(stderr.String(), "goroutine ") {
+				t.Errorf("stderr has a goroutine dump: %s", stderr)
+			}
+		})
 	}
 }

@@ -78,6 +78,9 @@ var specialRanges = []struct {
 	{netip.MustParsePrefix("240.0.0.0/4"), "reserved"}, // includes the broadcast address
 	{netip.MustParsePrefix("2001:db8::/32"), "documentation"},
 	{netip.MustParsePrefix("3fff::/20"), "documentation"},
+	{netip.MustParsePrefix("2001:2::/48"), "benchmarking"},       // RFC 5180
+	{netip.MustParsePrefix("100::/64"), "discard-only"},          // RFC 6666: traffic sent there is dropped
+	{netip.MustParsePrefix("5f00::/16"), "SRv6 SID"},             // RFC 9602: segment identifiers, not hosts
 	{netip.MustParsePrefix("64:ff9b:1::/48"), "local-use NAT64"}, // translation inside one network; where its IPv4 address sits is that network's choice
 }
 
@@ -99,12 +102,13 @@ var embeddedIPv4 = []struct {
 // local), link-local (which includes the 169.254.169.254 metadata address),
 // shared (CGNAT), unspecified, multicast, this-network (0.0.0.0/8),
 // protocol-assignment (192.0.0.0/24), documentation, benchmarking, reserved
-// (240.0.0.0/4) or local-use NAT64. A public name that resolves to one
-// doesn't lead to its owner's system, so enumerated names aren't probed
-// there unless the scope covers the address. IPv4-mapped IPv6 addresses are
-// judged as their IPv4 form; NAT64, 6to4 and IPv4-compatible addresses are
-// judged by the IPv4 address inside them, and the class names the form too:
-// "loopback (NAT64)".
+// (240.0.0.0/4), local-use NAT64, discard-only (100::/64) or SRv6 SID
+// (5f00::/16). A public name that resolves to one doesn't lead to its
+// owner's system, so enumerated names aren't probed there unless the scope
+// covers the address. IPv4-mapped IPv6 addresses are judged as their IPv4
+// form; NAT64, 6to4 and IPv4-compatible addresses are judged by the IPv4
+// address inside them, and the class names the form too: "loopback
+// (NAT64)".
 func SpecialPurpose(a netip.Addr) (class string, special bool) {
 	a = a.Unmap()
 	switch {

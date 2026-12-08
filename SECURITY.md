@@ -28,5 +28,5 @@ It helps to include:
 
 - Weaknesses in **other people's hosts** that you found by using `pqsweep`.
   Those belong to the owner of the host; please report them there.
-- Vulnerabilities in subfinder, dnsx or naabu, which `pqsweep` runs as separate
-  programs. Report those to their own projects.
+- Vulnerabilities in subfinder, dnsx, naabu or openssl, which `pqsweep` runs as
+  separate programs. Report those to their own projects.

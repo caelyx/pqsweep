@@ -20,6 +20,8 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -46,20 +48,30 @@ const (
 	exitFailOn          = 2
 	exitAborted         = 3
 	exitNothingAssessed = 4
-	// A second Ctrl-C isn't handled: the signal kills pqsweep, which a
-	// shell reports as status 130. Documented in --help and the README.
+	// A second signal stops pqsweep at once with 128 plus the signal's
+	// number (stopNow): 130 for a second Ctrl-C. Documented in --help and
+	// the README.
 )
+
+// stopSignals stop a run. A hangup (the terminal or SSH session went away)
+// and SIGQUIT stop it as Ctrl-C and SIGTERM do, so the external tools are
+// stopped and cleaned up after rather than left running.
+var stopSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
 
 func main() {
 	// A closed stdout ('| head') becomes a write error, so the run stops
 	// cleanly and the file outputs are still written.
 	signal.Ignore(syscall.SIGPIPE)
-	// A hangup (the terminal or SSH session went away) and SIGQUIT stop the
-	// run as Ctrl-C and SIGTERM do, so the external tools are stopped and
-	// cleaned up after rather than left running.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
-	defer stop()
-	context.AfterFunc(ctx, stop) // after the first signal, a second one stops pqsweep at once
+	// The first signal cancels the run; a second, of any of these kinds,
+	// stops pqsweep at once.
+	ctx, cancel := context.WithCancel(context.Background())
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, stopSignals...)
+	go func() {
+		<-signals
+		cancel()
+		stopNow((<-signals).(syscall.Signal))
+	}()
 	tty := terminals{
 		stdout: term.IsTerminal(int(os.Stdout.Fd())),
 		stderr: term.IsTerminal(int(os.Stderr.Fd())),
@@ -79,6 +91,21 @@ func main() {
 		},
 	}
 	os.Exit(run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv, tty))
+}
+
+// stopNow ends pqsweep at once, after a second signal, with the status a
+// shell gives a process that signal killed: 128 plus its number. Where it
+// can, the signal itself kills pqsweep, so a shell script that runs it
+// stops too. SIGQUIT can't: left to Go, it would print every goroutine's
+// stack and exit 2, the --fail-on status. pqsweep exits with the status
+// instead.
+func stopNow(sig syscall.Signal) {
+	if sig != syscall.SIGQUIT {
+		signal.Reset(sig)
+		syscall.Kill(syscall.Getpid(), sig)
+		time.Sleep(500 * time.Millisecond) // the signal is on its way; this is in case it was ignored
+	}
+	os.Exit(128 + int(sig))
 }
 
 type terminals struct {
@@ -167,6 +194,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return usage(errors.New("--parallel-probes must be 1 or more"))
 	case f.rate < 0 || math.IsNaN(f.rate) || math.IsInf(f.rate, 0):
 		return usage(errors.New("--rate must be 0 (no limit) or a positive number"))
+	case f.rate > maxRate:
+		return usage(fmt.Errorf("--rate must be at most %d (new connections per second), or 0 for no limit", maxRate))
 	case f.timeout <= 0:
 		return usage(errors.New("--timeout must be more than 0, e.g. 5s"))
 	case f.connectTimeout <= 0:
@@ -175,9 +204,46 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return usage(errors.New("no targets given; e.g. pqsweep www.example.com, or pqsweep -f targets.txt"))
 	}
 
+	// From here on the first signal is acknowledged at once, whatever the
+	// run is doing. The notice runs on its own goroutine; settleNotice
+	// waits for it if it has started, so it comes before what follows it.
+	var probing atomic.Bool
+	noticeDone := make(chan struct{})
+	stopNotice := context.AfterFunc(ctx, func() {
+		defer close(noticeDone)
+		live.Interrupted()
+		if probing.Load() {
+			log.Warn(fmt.Sprintf("interrupted: finishing the probes already running (up to %s); press Ctrl-C again to stop now, which discards the table and CSV (JSON Lines already written are kept)", f.timeout))
+		} else {
+			log.Warn("interrupted: stopping; press Ctrl-C again to stop now")
+		}
+	})
+	settleNotice := sync.OnceFunc(func() {
+		if !stopNotice() {
+			<-noticeDone
+		}
+	})
+	defer settleNotice()
+	// A usage error is written straight to stderr, so after the notice.
+	usageNow := usage
+	usage = func(err error) int {
+		settleNotice()
+		return usageNow(err)
+	}
+	// interruptedEarly ends a run interrupted before its outputs are open.
+	interruptedEarly := func() int {
+		live.Stop()
+		settleNotice()
+		log.Warn("interrupted before any endpoint was probed")
+		return exitAborted
+	}
+
 	// Inputs.
-	targets, invalid, err := readTargets(fs.Args(), f.file, stdin, tty.stdin, log, f.strict)
+	targets, invalid, err := readTargets(ctx, fs.Args(), f.file, stdin, tty.stdin, log, f.strict)
 	if err != nil {
+		if ctx.Err() != nil {
+			return interruptedEarly()
+		}
 		return usage(err)
 	}
 	if err := target.CheckLimits(targets, ports, f.maxHosts, f.force); err != nil {
@@ -198,12 +264,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	var verifier *pipeline.Verifier
+	var verifyServer string
 	if f.verifyDNS != "" {
-		server, err := pipeline.ParseVerifyDNS(f.verifyDNS)
-		if err != nil {
+		if verifyServer, err = pipeline.ParseVerifyDNS(f.verifyDNS); err != nil {
 			return usage(err)
 		}
-		verifier = pipeline.NewVerifier(discover.NewResolver([]string{server}, f.ipv6, 0), server)
+		verifier = pipeline.NewVerifier(discover.NewResolver([]string{verifyServer}, f.ipv6, 0), verifyServer)
 	}
 	if f.active {
 		if err := checkWordlist(f.wordlist); err != nil {
@@ -217,6 +283,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	var openssl opensslchain.Tool
 	if f.openssl {
 		if openssl, err = opensslchain.Find(ctx, opensslCandidates); err != nil {
+			if ctx.Err() != nil {
+				return interruptedEarly()
+			}
 			return usage(err)
 		}
 		log.Info(fmt.Sprintf("--openssl: cross-checking served certificate chains with %s (%s)", openssl.Path, openssl.Version))
@@ -266,12 +335,22 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return usage(err)
 	}
 	start := time.Now()
+	// abort ends a run that stopped before any endpoint was probed: a
+	// signal, or an error while enumerating or prescanning.
 	abort := func(err error) int {
 		live.Stop() // before the table goes to the same terminal
-		log.Error(err.Error())
-		// The summary says which it was: a signal, or the error just logged.
+		settleNotice()
+		// The summary says which it was: a signal, or the error logged.
 		signalled := ctx.Err() != nil
+		if signalled {
+			log.Debug(err.Error())
+		} else {
+			log.Error(err.Error())
+		}
 		outs.finish(report.Finish{Elapsed: time.Since(start), Interrupted: signalled, Failed: !signalled})
+		if signalled {
+			log.Warn("interrupted before any endpoint was probed")
+		}
 		return exitAborted
 	}
 	// refuse is for a plan that turns out too large once names have been
@@ -313,16 +392,21 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if errors.Is(err, pipeline.ErrTooLarge) {
 		return refuse(err)
 	}
+	if err == nil {
+		// Lookups cut short by a signal: the plan isn't the one asked for.
+		err = ctx.Err()
+	}
 	if err != nil {
 		return abort(err)
 	}
 	addrJobs, addrCount := pipeline.PlanAddresses(targets, ports)
+	planned := target.AddSaturating(addrCount, uint64(pipeline.ProbeCount(nameJobs)))
 	if err := pipeline.CheckPlanned(addrCount, uint64(pipeline.ProbeCount(nameJobs)), f.maxHosts, f.force); err != nil {
 		return refuse(err)
 	}
-	outs.begin()
 	jobs := concat(addrJobs, slices.Values(nameJobs))
-	count := addrCount + uint64(len(nameJobs))
+	// Saturating: with --force, an address range can be as wide as IPv6.
+	count := target.AddSaturating(addrCount, uint64(len(nameJobs)))
 	log.Debug(fmt.Sprintf("planned %s (%d from names)", plural(count, "endpoint"), len(nameJobs)))
 	if f.prescan != "" {
 		live.Stage("checking " + report.FormatCount(count) + " endpoints for open ports with naabu")
@@ -331,10 +415,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return abort(err)
 		}
 		jobs, count = slices.Values(scanned), uint64(len(scanned))
-	} else if probed := addrCount + uint64(pipeline.ProbeCount(nameJobs)); probed > pipeline.PrescanHint {
+	} else if planned > pipeline.PrescanHint {
 		log.Info(fmt.Sprintf("tip: this sweep has %s endpoints; --prescan naabu (https://github.com/projectdiscovery/naabu) skips closed ports much faster, and --quick needs fewer handshakes per endpoint",
-			report.FormatCount(probed)))
+			report.FormatCount(planned)))
 	}
+	// Only now, with the plan and the prescan done, are the results of an
+	// earlier run replaced.
+	outs.begin()
 
 	// Probe.
 	// Every connection, openssl's included, waits for --rate and the
@@ -361,22 +448,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
-	// The notice runs on its own goroutine; if it has started, wait for it
-	// before returning, so nothing is written to stderr after run ends.
-	noticeDone := make(chan struct{})
-	stopNotice := context.AfterFunc(ctx, func() {
-		defer close(noticeDone)
-		live.Interrupted()
-		log.Warn(fmt.Sprintf("interrupted: finishing the probes already running (up to %s); press Ctrl-C again to stop now, which discards the table and CSV (JSON Lines already written are kept)", f.timeout))
-	})
-	defer func() {
-		if !stopNotice() {
-			<-noticeDone
-		}
-	}()
 
+	probing.Store(true)
 	live.Start(count)
 	assessed, hidden, failed := 0, 0, false
+	var zcrypto report.ZcryptoTally // zcrypto probes cut short by a server's handshake
 	// Every record reaches the outputs, the live view and --fail-on
 	// through the grouper, once, with its final status: records that may
 	// be in a suspect shared-certificate group are held until their
@@ -395,6 +471,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			assessed++
 		}
 		failed = failed || failOn.Triggered(r)
+		if zcrypto.Add(r) {
+			log.Warn(report.ZcryptoDeclinedNow)
+		}
 	}
 	// With --verify-dns, names the probes show were intercepted wait for
 	// the second resolver.
@@ -432,14 +511,31 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			if verifier.GaveUp() {
 				log.Warn("--verify-dns: the second resolver didn't answer several lookups in a row, so it wasn't asked about the rest; they stay intercepted")
 			}
+			// The second round counts towards --max-hosts too. The
+			// first has produced results by now, so a name whose new
+			// answer doesn't fit isn't probed, rather than the run
+			// being refused: it stays intercepted, and says why.
+			room := uint64(math.MaxUint64)
+			if !f.force {
+				room = f.maxHosts - min(planned, f.maxHosts)
+			}
+			again, over := fitMaxHosts(again, room)
+			kept := keepOverMaxHosts(pending, over, verifyServer, f.maxHosts)
+			if len(over) > 0 {
+				log.Warn(fmt.Sprintf("--verify-dns: %s left intercepted, because probing the second resolver's answer would go over --max-hosts %d; raise --max-hosts or use --force to allow it",
+					plural(len(over), "name"), f.maxHosts))
+			}
 			live.Held(0)
-			live.Expect(len(now) + len(again) - len(pending))
+			live.Expect(len(now) + len(again) + len(kept) - len(pending))
 			var done []model.Result
 			record := func(r model.Result) {
 				done = append(done, r)
 				write(r)
 			}
 			for _, r := range now {
+				record(r)
+			}
+			for _, r := range kept {
 				record(r)
 			}
 			second := pipeline.NewGrouper(again, inScope, record)
@@ -454,12 +550,16 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	live.Held(0)
 	live.Stop()
+	settleNotice()
 	// A run cut short without a signal was stopped by a failed output.
 	signalled := ctx.Err() != nil
 	outs.finish(report.Finish{Elapsed: time.Since(start), Interrupted: interrupted && signalled, Failed: interrupted && !signalled})
 
 	if invalid > 0 {
 		log.Warn(fmt.Sprintf("%s skipped (see above); use --strict to stop on invalid targets", plural(invalid, "invalid target")))
+	}
+	if s := zcrypto.Warning(); s != "" {
+		log.Warn(s)
 	}
 	switch {
 	case outs.err != nil:
@@ -470,14 +570,77 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return exitAborted
 	case assessed == 0 && hidden > 0 && format == report.FormatTable:
 		log.Error("no endpoint could be assessed; use --show-unassessed (or -v) to see why for the ones the table leaves out")
-		return exitNothingAssessed
 	case assessed == 0:
 		log.Error("no endpoint could be assessed; the reason for each is in the output")
-		return exitNothingAssessed
+	}
+	// A met --fail-on condition comes before nothing assessed: every
+	// endpoint intercepted is what --fail-on intercepted is for.
+	switch {
 	case failed:
 		return exitFailOn
+	case assessed == 0:
+		return exitNothingAssessed
 	}
 	return exitOK
+}
+
+// fitMaxHosts takes the jobs of the --verify-dns second round, a whole name
+// at a time and in order, while their probes fit in room: what --max-hosts
+// leaves after the first round. Records that need no probe (a name that
+// doesn't exist) always fit. It returns the jobs kept and, for each name
+// left out, the addresses it would have been probed at.
+func fitMaxHosts(jobs []pipeline.Job, room uint64) ([]pipeline.Job, map[string][]string) {
+	var order []string
+	byName := map[string][]pipeline.Job{}
+	for _, j := range jobs {
+		host := ""
+		if j.Base.FQDN != nil {
+			host = *j.Base.FQDN
+		}
+		if _, ok := byName[host]; !ok {
+			order = append(order, host)
+		}
+		byName[host] = append(byName[host], j)
+	}
+	var fit []pipeline.Job
+	over := map[string][]string{}
+	for _, host := range order {
+		js := byName[host]
+		n := uint64(pipeline.ProbeCount(js))
+		if n <= room {
+			room -= n
+			fit = append(fit, js...)
+			continue
+		}
+		for _, j := range js {
+			if a := j.Endpoint.IP.String(); !slices.Contains(over[host], a) {
+				over[host] = append(over[host], a)
+			}
+		}
+	}
+	return fit, over
+}
+
+// keepOverMaxHosts is the intercepted records, of those --verify-dns was
+// asked about, of the names fitMaxHosts left out, saying why they weren't
+// probed at their new address.
+func keepOverMaxHosts(pending []model.Result, over map[string][]string, server string, maxHosts uint64) []model.Result {
+	var kept []model.Result
+	for _, r := range pending {
+		if r.FQDN == nil || r.Interception == nil {
+			continue
+		}
+		addrs, ok := over[*r.FQDN]
+		if !ok {
+			continue
+		}
+		ic := *r.Interception
+		ic.VerifyDNS = fmt.Sprintf("%s answered %s, not probed: over --max-hosts %d", server, strings.Join(addrs, ", "), maxHosts)
+		r.Interception = &ic
+		r.Assessment = assess.Assess(r)
+		kept = append(kept, r)
+	}
+	return kept
 }
 
 func newLogger(w io.Writer, f flags) *slog.Logger {
@@ -504,11 +667,13 @@ func versionString() string {
 }
 
 // fullOutputs names the files that keep every record, for the table's note.
+// The paths are the operator's, but they reach the terminal on standard
+// output, so control characters in them are escaped as in messages.
 func fullOutputs(csvPath, jsonlPath string) string {
 	var files []string
 	for _, p := range []string{csvPath, jsonlPath} {
 		if p != "" {
-			files = append(files, p)
+			files = append(files, model.SafeText(p))
 		}
 	}
 	return strings.Join(files, " and ")
@@ -563,25 +728,48 @@ func fileError(flag, path string, err error) error {
 
 // readTargets merges command-line targets with the targets file. Invalid
 // targets are logged and skipped, or are fatal with --strict.
-func readTargets(args []string, file string, stdin io.Reader, stdinTTY bool, log *slog.Logger, strict bool) ([]model.Target, int, error) {
-	var r io.Reader
-	name := file
-	switch file {
-	case "":
-	case "-":
-		r, name = stdin, "standard input"
-		if stdinTTY {
+func readTargets(ctx context.Context, args []string, file string, stdin io.Reader, stdinTTY bool, log *slog.Logger, strict bool) ([]model.Target, int, error) {
+	var targets []model.Target
+	var errs []error
+	if file == "" {
+		targets, errs = target.Collect(args, nil, "")
+	} else {
+		if file == "-" && stdinTTY {
 			log.Info("reading targets from standard input (press Ctrl-D to finish)")
 		}
-	default:
-		fh, err := os.Open(file)
-		if err != nil {
-			return nil, 0, fileError("--file", file, err)
+		// Opening and reading can wait indefinitely (a terminal, a pipe or a
+		// named pipe), so they are done aside, and a signal stops the run
+		// at once. Whatever is still waiting ends with pqsweep.
+		type read struct {
+			targets []model.Target
+			errs    []error
+			err     error
 		}
-		defer fh.Close()
-		r = fh
+		done := make(chan read, 1)
+		go func() {
+			r, name := stdin, "standard input"
+			if file != "-" {
+				fh, err := os.Open(file)
+				if err != nil {
+					done <- read{err: fileError("--file", file, err)}
+					return
+				}
+				defer fh.Close()
+				r, name = fh, file
+			}
+			ts, es := target.Collect(args, r, name)
+			done <- read{targets: ts, errs: es}
+		}()
+		select {
+		case r := <-done:
+			if r.err != nil {
+				return nil, 0, r.err
+			}
+			targets, errs = r.targets, r.errs
+		case <-ctx.Done():
+			return nil, 0, ctx.Err()
+		}
 	}
-	targets, errs := target.Collect(args, r, name)
 	for _, e := range errs {
 		log.Warn(e.Error())
 	}
@@ -760,6 +948,7 @@ type outputs struct {
 	writers []report.Writer
 	names   []string // for messages: "standard output", "--csv results.csv"
 	failed  []bool
+	toFile  []bool // the writer is for --jsonl or --csv
 	files   []*os.File
 	begun   bool
 	err     error
@@ -771,6 +960,7 @@ func openOutputs(stdout io.Writer, format report.Format, topts report.TableOptio
 		o.writers = append(o.writers, w)
 		o.names = append(o.names, name)
 		o.failed = append(o.failed, false)
+		o.toFile = append(o.toFile, name != "standard output")
 	}
 	switch format {
 	case report.FormatTable:
@@ -831,9 +1021,8 @@ func (o *outputs) write(r model.Result) error {
 }
 
 // begin empties the output files, ready for this run's results: called
-// once the plan is accepted, and by finish for a run that ends before
-// that. Only regular files are emptied; a device or pipe has nothing to
-// empty.
+// once the plan is accepted and the prescan has run. Only regular files
+// are emptied; a device or pipe has nothing to empty.
 func (o *outputs) begin() {
 	if o.begun {
 		return
@@ -849,11 +1038,14 @@ func (o *outputs) begin() {
 	}
 }
 
-// finish flushes every working writer and closes the files.
+// finish flushes every working writer and closes the files. A run that
+// ends before its plan is accepted (enumeration or the prescan failed or
+// was interrupted) has written nothing, and must not empty the results of
+// an earlier one: only standard output gets its summary, and the files are
+// closed as they were.
 func (o *outputs) finish(fin report.Finish) {
-	o.begin()
 	for i, w := range o.writers {
-		if !o.failed[i] {
+		if !o.failed[i] && (o.begun || !o.toFile[i]) {
 			if err := w.Flush(fin); err != nil {
 				o.fail(i, err)
 			}

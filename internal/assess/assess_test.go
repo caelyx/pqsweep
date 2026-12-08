@@ -1,6 +1,7 @@
 package assess
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -328,6 +329,7 @@ func TestFailOn(t *testing.T) {
 	red := model.Result{Assessment: model.Assessment{Tier: model.TierUpgrade}}
 	legacy := model.Result{Assessment: model.Assessment{Tier: model.TierGood}, Flags: model.Flags{LegacyTLS: yes}}
 	grey := model.Result{Assessment: model.Assessment{Tier: model.TierNotAssessed}}
+	greyLegacy := model.Result{Assessment: model.Assessment{Tier: model.TierNotAssessed}, Flags: model.Flags{LegacyTLS: yes}}
 
 	cases := []struct {
 		spec string
@@ -345,7 +347,8 @@ func TestFailOn(t *testing.T) {
 		{"amber,legacy", legacy, true},
 		{" red , legacy ", red, true},
 		{"red", grey, false},
-		{"reconfigure", amber, true}, // tier names work too
+		{"legacy", greyLegacy, false}, // never met by an unassessed endpoint
+		{"reconfigure", amber, true},  // tier names work too
 		{"upgrade", red, true},
 		{"upgrade", amber, false},
 	}
@@ -369,8 +372,8 @@ func TestFailOn(t *testing.T) {
 // one CA note is given, and the server-key note follows it.
 func TestCertKeyNotes(t *testing.T) {
 	const (
-		issuing         = " · issuing CA key is ECDSA P-256: Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate"
-		issuingInferred = " · issuing CA key looks ECDSA P-256 (inferred): Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate"
+		issuing         = " · issuing CA key is ECDSA P-256: Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate from a CA without a P-256 key"
+		issuingInferred = " · issuing CA key looks ECDSA P-256 (inferred): Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate from a CA without a P-256 key"
 		higher          = " · chain has an ECDSA P-256 CA key: Chrome may distrust from 15 Mar 2027"
 		rootInferred    = " · root CA key looks ECDSA P-256 (inferred): Chrome may distrust from 15 Mar 2027"
 		leaf            = " · server key is ECDSA P-256 (not distrusted; migration advised)"
@@ -448,6 +451,62 @@ func TestCertKeyNotesNotOnUnassessedEndpoints(t *testing.T) {
 	}
 }
 
+// assessment.p256_ca and assessment.server_key_p256 say what the notes
+// say, for the same endpoints as the table's count and --fail-on p256-ca:
+// they are null for an endpoint that wasn't assessed.
+func TestAssessmentRecordsTheP256Findings(t *testing.T) {
+	withCert := func(r model.Result) model.Result {
+		r.Cert = &model.Cert{SHA256: "ab"}
+		return r
+	}
+	good := build(spec{defaultGroup: "X25519MLKEM768", groups: map[string]model.TriState{"X25519MLKEM768": yes}, classical: yes, v13: yes})
+	inconclusive := build(spec{defaultGroup: "X25519", groups: map[string]model.TriState{"SecP256r1MLKEM768": inc}, classical: yes, v13: yes})
+	for _, base := range []struct {
+		name string
+		r    model.Result
+	}{
+		{"assessed", withCert(good)},
+		{"assessed, no certificate recorded", good},
+		{"inconclusive", withCert(inconclusive)},
+		{"unreachable", withCert(model.Result{Status: model.StatusTimeout})},
+		{"intercepted", withCert(model.Result{Status: model.StatusIntercepted})},
+	} {
+		for f := model.CAKeyNone; f <= model.CAKeyIssuing; f++ {
+			for _, leaf := range []bool{false, true} {
+				r := base.r
+				if r.Cert == nil && (f != model.CAKeyNone || leaf) {
+					continue // the keys are read from the certificate recorded
+				}
+				r.CertKeys = model.CertKeys{CA: f, LeafP256: leaf}
+				r.Assessment = Assess(r)
+				a := r.Assessment
+				name := fmt.Sprintf("%s, %v, server key P-256 %v", base.name, f, leaf)
+				if a.Tier == model.TierNotAssessed {
+					if a.P256CA != nil || a.ServerKeyP256 != nil {
+						t.Errorf("%s: p256_ca %v, server_key_p256 %v; want null for NOT_ASSESSED", name, a.P256CA, a.ServerKeyP256)
+					}
+				} else {
+					wantKey := model.NotTested
+					if r.Cert != nil {
+						wantKey = map[bool]model.TriState{false: model.No, true: model.Yes}[leaf]
+					}
+					if a.P256CA == nil || *a.P256CA != f || a.ServerKeyP256 == nil || *a.ServerKeyP256 != wantKey {
+						t.Errorf("%s: p256_ca %v, server_key_p256 %v; want %v, %v", name, a.P256CA, a.ServerKeyP256, f, wantKey)
+					}
+				}
+				hasCA := a.P256CA != nil && *a.P256CA != model.CAKeyNone
+				if hasCA != HasP256CA(r) || hasCA != strings.Contains(a.Reason, "CA key") {
+					t.Errorf("%s: p256_ca %v, but HasP256CA %v and reason %q", name, a.P256CA, HasP256CA(r), a.Reason)
+				}
+				hasKey := a.ServerKeyP256 != nil && *a.ServerKeyP256 == model.Yes
+				if hasKey != strings.Contains(a.Reason, leafKeyNote) {
+					t.Errorf("%s: server_key_p256 %v, but reason %q", name, a.ServerKeyP256, a.Reason)
+				}
+			}
+		}
+	}
+}
+
 func TestFailOnP256CA(t *testing.T) {
 	withCA := func(tier model.Tier, f model.CAKeyFinding) model.Result {
 		return model.Result{Status: model.StatusOK, Assessment: model.Assessment{Tier: tier}, CertKeys: model.CertKeys{CA: f}}
@@ -482,6 +541,21 @@ func TestFailOnP256CA(t *testing.T) {
 	_, err := ParseFailOn("nonsense")
 	if err == nil || !strings.Contains(err.Error(), "p256-ca") {
 		t.Errorf("ParseFailOn error %v; want it to list p256-ca", err)
+	}
+}
+
+// An endpoint whose PQ probes didn't complete is NOT_ASSESSED even though
+// its status is ok, so it doesn't meet --fail-on legacy, whatever its TLS
+// versions.
+func TestFailOnLegacyIgnoresAnInconclusiveEndpoint(t *testing.T) {
+	r := build(spec{defaultGroup: "X25519", groups: map[string]model.TriState{"SecP256r1MLKEM768": inc}, classical: yes, v13: yes, v10: yes, legacy: yes})
+	r.Assessment = Assess(r)
+	if r.Assessment.Tier != model.TierNotAssessed || r.Flags.LegacyTLS != yes {
+		t.Fatalf("tier %s, legacy_tls %s; want NOT_ASSESSED with TLS 1.0 enabled", r.Assessment.Tier, r.Flags.LegacyTLS)
+	}
+	f, _ := ParseFailOn("legacy")
+	if f.Triggered(r) {
+		t.Errorf("--fail-on legacy is met by a NOT_ASSESSED endpoint (%q)", r.Assessment.Reason)
 	}
 }
 

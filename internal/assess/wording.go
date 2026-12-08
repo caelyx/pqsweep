@@ -52,7 +52,7 @@ func Legend() []LegendEntry {
 		{model.TierGood, "a browser-like client negotiates a PQ key-exchange group (" + pq + "), or the endpoint accepts only PQ key exchange"},
 		{model.TierReconfigure, "PQ key exchange is supported, but a browser-like client doesn't get it: enable or prefer " + pq},
 		{model.TierUpgrade, "no PQ key exchange found: enable " + pq + " if the TLS software has it, otherwise upgrade it (or fix a middlebox that drops the larger handshake)"},
-		{model.TierNotAssessed, "not established: unreachable, not TLS, out of scope or inconclusive. The reason says why; it is not a pass"},
+		{model.TierNotAssessed, "not established: unreachable, not TLS, out of scope, inconclusive, or the DNS answer looks like a filter's (intercepted). The reason says why; it is not a pass"},
 	}
 }
 
@@ -64,10 +64,14 @@ const ChromeP256Distrust = "15 Mar 2027"
 // caKeyNote is the note for each finding about ECDSA P-256 CA keys. A
 // finding about the issuing CA is definite, because every path Chrome
 // could build goes through that key; one higher up is a "may", because
-// Chrome might build a path that avoids it.
+// Chrome might build a path that avoids it. The replacement must come
+// from a CA without a P-256 key: Chrome's announcement says one "that
+// does not use an ECDSA P-256 key". Every note here says "CA key", and
+// no other note does, so a filter on the reason text still finds them
+// (the structured finding is assessment.p256_ca).
 var caKeyNote = map[model.CAKeyFinding]string{
-	model.CAKeyIssuing:         "issuing CA key is ECDSA P-256: Chrome plans to distrust it from " + ChromeP256Distrust + " — get a replacement certificate",
-	model.CAKeyIssuingInferred: "issuing CA key looks ECDSA P-256 (inferred): Chrome plans to distrust it from " + ChromeP256Distrust + " — get a replacement certificate",
+	model.CAKeyIssuing:         "issuing CA key is ECDSA P-256: Chrome plans to distrust it from " + ChromeP256Distrust + " — get a replacement certificate from a CA without a P-256 key",
+	model.CAKeyIssuingInferred: "issuing CA key looks ECDSA P-256 (inferred): Chrome plans to distrust it from " + ChromeP256Distrust + " — get a replacement certificate from a CA without a P-256 key",
 	model.CAKeyHigher:          "chain has an ECDSA P-256 CA key: Chrome may distrust from " + ChromeP256Distrust,
 	model.CAKeyRootInferred:    "root CA key looks ECDSA P-256 (inferred): Chrome may distrust from " + ChromeP256Distrust,
 }
@@ -102,8 +106,8 @@ func P256CASummary(n int) string {
 }
 
 // opensslFinding says what openssl's copy of the chain shows about CA
-// keys. It never says "CA key": the README finds the P-256 CA notes by
-// those words.
+// keys. It never says "CA key", which only the P-256 CA notes say, so a
+// filter on the reason text that finds them finds nothing else.
 var opensslFinding = map[model.CAKeyFinding]string{
 	model.CAKeyNone:            "no CA's key is ECDSA P-256",
 	model.CAKeyIssuing:         "the issuing CA's key is ECDSA P-256",
@@ -187,16 +191,18 @@ func interceptionDetail(r model.Result) string {
 	var s string
 	switch ic.Kind {
 	case model.InterceptSharedCert:
-		s = fmt.Sprintf("%d names at this address got one certificate%s that covers none of them; the DNS answer is probably a filter's, not the name's", ic.Names, cert)
+		// Either explanation is common; which one it is isn't known, so
+		// the verdict isn't given, and the way to keep it is named.
+		s = fmt.Sprintf("%d names at this address got one certificate%s that covers none of them: either a DNS filter's block page answered for them, or a shared front end (a load balancer, ingress or hosting platform) served a default or misconfigured certificate, so the verdict may not be the name's; if the address is yours, list it in --scope to keep the verdicts", ic.Names, cert)
 		if ic.Product != "" {
 			s += " · the certificate is the " + ic.Product + "'s block-page certificate"
 		}
-	case model.InterceptCertSignature:
-		s = "the certificate served" + cert + " is the " + ic.Product + "'s block-page certificate, and doesn't cover this name; the DNS answer is a filter's, not the name's"
 	case model.InterceptAddrSignature:
 		s = "the DNS answer, " + r.IP + ", is " + Article(ic.Product) + " " + ic.Product + " block-page address, so it wasn't probed; the answer is a filter's, not the name's"
 	case model.InterceptAnswersEverything:
 		s = "the resolver also gave this answer, " + r.IP + ", for a made-up name that can't exist, so it wasn't probed; the answer is probably the resolver's, not the name's"
+	case model.InterceptSinkhole:
+		s = "the DNS answer, " + r.IP + ", is the unspecified address, which sinkhole filters (Pi-hole, AdGuard, NextDNS and others) give for names they block, so it wasn't probed: a connection there reaches the scanning machine; the answer is probably a filter's, not the name's"
 	}
 	if ic.VerifyDNS != "" {
 		s += " · --verify-dns: " + ic.VerifyDNS
@@ -238,7 +244,7 @@ func InterceptionSummary(rs []model.Result) []string {
 			continue
 		}
 		k := key{ic.Kind, r.IP, r.Port, r.CertFingerprint(), ic.Product, r.Status != model.StatusIntercepted}
-		if ic.Kind == model.InterceptAddrSignature || ic.Kind == model.InterceptAnswersEverything {
+		if ic.Kind == model.InterceptAddrSignature || ic.Kind == model.InterceptAnswersEverything || ic.Kind == model.InterceptSinkhole {
 			k.port = 0 // the DNS answer, whatever the port: their lines name no port
 		}
 		if counts[k] == 0 {
@@ -274,16 +280,12 @@ func InterceptionSummary(rs []model.Result) []string {
 			default:
 				s += " (not assessed: possible DNS block page)"
 			}
-		case model.InterceptCertSignature:
-			was := "were"
-			if n == 1 {
-				was = "was"
-			}
-			s = fmt.Sprintf("%s at %s %s served the %s's block page (not assessed)", endpoints, at, was, k.product)
 		case model.InterceptAddrSignature:
 			s = fmt.Sprintf("%s resolved to %s, %s %s block-page address (not assessed, not probed)", endpoints, k.ip, Article(k.product), k.product)
 		case model.InterceptAnswersEverything:
 			s = fmt.Sprintf("%s resolved to %s, which the resolver also gives for names that can't exist (not assessed, not probed)", endpoints, k.ip)
+		case model.InterceptSinkhole:
+			s = fmt.Sprintf("%s resolved to %s, the unspecified address, which sinkhole filters give for names they block (not assessed, not probed)", endpoints, k.ip)
 		}
 		lines = append(lines, s)
 	}

@@ -133,6 +133,22 @@ func TestDisplayWidth(t *testing.T) {
 	}
 }
 
+// Characters Unicode gives an East Asian Width of W (wide) take two
+// columns wherever they are, not only in the CJK blocks: emoji in the
+// symbol blocks, enclosed ideographs, Tangut, kana supplements.
+func TestDisplayWidthOfWideCharactersOutsideTheCJKBlocks(t *testing.T) {
+	for _, r := range []rune{0x231A, 0x2614, 0x26A1, 0x2705, 0x1F004, 0x1F201, 0x17000, 0x1B000, 0x3000} {
+		if got := displayWidth(string(r)); got != 2 {
+			t.Errorf("displayWidth(%U %q) = %d, want 2", r, r, got)
+		}
+	}
+	for _, r := range []rune{0x2122, 0x2190, 0x25B6, 0x303F, 0xFF61} { // narrow or neutral
+		if got := displayWidth(string(r)); got != 1 {
+			t.Errorf("displayWidth(%U %q) = %d, want 1", r, r, got)
+		}
+	}
+}
+
 func TestWrapText(t *testing.T) {
 	got := wrapText("(2 unassessed endpoints found by enumeration aren't shown; use --show-unassessed to list them)", 40, " ")
 	want := []string{"(2 unassessed endpoints found by", " enumeration aren't shown; use", " --show-unassessed to list them)"}

@@ -29,10 +29,12 @@ const (
 	failTimeout          // no reply within the deadline
 	failClosed           // EOF or connection reset before the handshake finished
 	failOther
+	failAbandoned // the handshake overran the deadline and was left running (see zcryptoEngine)
+	failSkipped   // not attempted, and no connection opened (outcome.err says why)
 )
 
 func (f failKind) String() string {
-	return [...]string{"none", "alert", "not TLS", "timeout", "closed", "other"}[f]
+	return [...]string{"none", "alert", "not TLS", "timeout", "closed", "other", "abandoned", "skipped"}[f]
 }
 
 // attempt is one handshake's parameters.
@@ -73,9 +75,15 @@ type engine interface {
 	handshake(ctx context.Context, conn net.Conn, a attempt) outcome
 }
 
+// decliner is an engine that may decline an attempt before a connection
+// is opened for it. decline returns why, or nil to go ahead.
+type decliner interface {
+	decline() error
+}
+
 func engineFor(e Engine) engine {
 	if e == EngineZcrypto {
-		return zcryptoEngine{}
+		return zcryptoEngine{inner: zcryptoHandshake{}, abandoned: &zcryptoAbandoned}
 	}
 	return stdEngine{}
 }

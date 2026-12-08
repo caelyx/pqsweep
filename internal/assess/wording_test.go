@@ -72,6 +72,9 @@ func TestLegendClaimsOnlyWhatWasEstablished(t *testing.T) {
 	if na := legend[model.TierNotAssessed]; !strings.Contains(na, "not established") {
 		t.Errorf("NOT_ASSESSED = %q; want it to say the result was not established", na)
 	}
+	if na := legend[model.TierNotAssessed]; !strings.Contains(na, "(intercepted)") {
+		t.Errorf("NOT_ASSESSED = %q; want it to name intercepted DNS answers", na)
+	}
 	if up := legend[model.TierUpgrade]; !strings.Contains(up, "enable") || !strings.Contains(up, "upgrade") {
 		t.Errorf("UPGRADE = %q; want both the configuration change and the upgrade", up)
 	}

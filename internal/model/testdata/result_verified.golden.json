@@ -75,7 +75,9 @@
     "classification": "PQ_PREFERRED",
     "tier": "GOOD",
     "tier_rank": 1,
-    "reason": "PQ preferred (X25519MLKEM768); classical also accepted · address from 192.0.2.53:53 via --verify-dns (the configured resolver answered 208.91.112.55)"
+    "reason": "PQ preferred (X25519MLKEM768); classical also accepted · address from 192.0.2.53:53 via --verify-dns (the configured resolver answered 208.91.112.55) · server key is ECDSA P-256 (not distrusted; migration advised)",
+    "p256_ca": "none",
+    "server_key_p256": "yes"
   },
   "openssl_chain": null,
   "probes": 9,

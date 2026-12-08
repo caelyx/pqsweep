@@ -4,6 +4,8 @@ import (
 	"strings"
 	"unicode"
 
+	"golang.org/x/text/width"
+
 	"github.com/caelyx/pqsweep/internal/model"
 )
 
@@ -12,10 +14,12 @@ import (
 // only when standard output is a terminal.
 
 // displayWidth is the number of terminal columns s takes: two for East
-// Asian wide and fullwidth characters, none for combining marks, one for
-// everything else. Host names are ASCII and the assessment's own text is
-// ASCII plus "—", "·" and "…"; a reason can also quote an error, which is
-// where anything else would come from.
+// Asian wide and fullwidth characters (Unicode's East Asian Width W and
+// F, which include most emoji), none for combining marks, one for
+// everything else, ambiguous-width characters included. Host names are
+// ASCII and the assessment's own text is ASCII plus "—", "·" and "…"; a
+// reason can also quote an error or a certificate's name, which is where
+// anything else would come from.
 func displayWidth(s string) int {
 	n := 0
 	for _, r := range s {
@@ -30,14 +34,9 @@ func runeColumns(r rune) int {
 		return 1
 	case unicode.In(r, unicode.Mn, unicode.Me):
 		return 0
-	case r >= 0x1100 && r <= 0x115f, // Hangul Jamo
-		r >= 0x2e80 && r <= 0xa4cf && r != 0x303f,              // CJK, kana, Yi
-		r >= 0xac00 && r <= 0xd7a3,                             // Hangul syllables
-		r >= 0xf900 && r <= 0xfaff,                             // CJK compatibility ideographs
-		r >= 0xfe30 && r <= 0xfe6f,                             // CJK compatibility forms
-		r >= 0xff00 && r <= 0xff60, r >= 0xffe0 && r <= 0xffe6, // fullwidth forms
-		r >= 0x1f300 && r <= 0x1faff, // pictographs
-		r >= 0x20000 && r <= 0x3fffd: // CJK extensions
+	}
+	switch width.LookupRune(r).Kind() {
+	case width.EastAsianWide, width.EastAsianFullwidth:
 		return 2
 	}
 	return 1

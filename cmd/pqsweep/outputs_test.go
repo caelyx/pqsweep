@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/caelyx/pqsweep/internal/testutil/fakedns"
 )
@@ -122,6 +124,55 @@ func TestRefusalAfterEnumerationKeepsExistingOutputFiles(t *testing.T) {
 	}
 }
 
+// A run that ends before its plan is accepted, because enumeration failed
+// or was interrupted, has probed nothing, so it also leaves the results of
+// an earlier run alone.
+func TestRunEndedBeforeThePlanKeepsExistingOutputFiles(t *testing.T) {
+	for name, script := range map[string]string{
+		"subfinder fails":            "#!/bin/sh\necho 'sources unreachable' >&2\nexit 1\n",
+		"interrupted in enumeration": "#!/bin/sh\nsleep 5\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dns := fakedns.Start(t, fakedns.Zone{"example.test": {A: []string{"127.0.0.1"}}})
+			resolvers := writeFile(t, "resolvers.txt", dns.Addr+"\n", 0o600)
+			scopeFile := writeFile(t, "scope.txt", "127.0.0.0/8\n", 0o600)
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "subfinder"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			dir := t.TempDir()
+			jsonl, csvPath := filepath.Join(dir, "out.jsonl"), filepath.Join(dir, "out.csv")
+			const precious = "precious results\n"
+			for _, p := range []string{jsonl, csvPath} {
+				if err := os.WriteFile(p, []byte(precious), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if strings.HasPrefix(name, "interrupted") {
+				time.AfterFunc(300*time.Millisecond, cancel)
+			}
+			o := invoke(t, invocation{ctx: ctx, stdoutTTY: true, env: map[string]string{"NO_COLOR": "1"},
+				args: []string{"--resolvers", resolvers, "--scope", scopeFile, "--jsonl", jsonl, "--csv", csvPath,
+					"domain:example.test:" + strings.Split(closedLoopbackPort(t), ":")[1]}})
+			if o.code != exitAborted {
+				t.Fatalf("exit %d, stderr %q; want %d", o.code, o.stderr, exitAborted)
+			}
+			// Standard output still gets the table's summary.
+			if !strings.Contains(o.stdout, "Summary (") {
+				t.Errorf("stdout %q, want the summary", o.stdout)
+			}
+			for _, p := range []string{jsonl, csvPath} {
+				if b, _ := os.ReadFile(p); string(b) != precious {
+					t.Errorf("%s after a run that ended in enumeration = %q, want it untouched", filepath.Base(p), b)
+				}
+			}
+		})
+	}
+}
+
 // An output path that can't be written is still a usage error before
 // anything is enumerated or probed.
 func TestUnwritableOutputIsRefusedBeforeAnyWork(t *testing.T) {
@@ -143,5 +194,42 @@ func TestUnwritableOutputIsRefusedBeforeAnyWork(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("subfinder was run before the output path was checked")
+	}
+}
+
+// The prescan is still part of planning: a naabu that fails, or a Ctrl-C
+// while it runs, ends the run before anything is probed, and leaves the
+// results of an earlier run where they were.
+func TestRunEndedInThePrescanKeepsExistingOutputFiles(t *testing.T) {
+	for name, script := range map[string]string{
+		"naabu fails":            "echo 'no raw sockets' >&2\nexit 1\n",
+		"interrupted in prescan": "sleep 5\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			toolOnPath(t, "naabu", script)
+			dir := t.TempDir()
+			jsonl, csvPath := filepath.Join(dir, "out.jsonl"), filepath.Join(dir, "out.csv")
+			const precious = "precious results\n"
+			for _, p := range []string{jsonl, csvPath} {
+				if err := os.WriteFile(p, []byte(precious), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if strings.HasPrefix(name, "interrupted") {
+				time.AfterFunc(300*time.Millisecond, cancel)
+			}
+			o := invoke(t, invocation{ctx: ctx, args: []string{"--prescan", "naabu", "--jsonl", jsonl, "--csv", csvPath,
+				closedLoopbackPort(t)}})
+			if o.code != exitAborted {
+				t.Fatalf("exit %d, stderr %q; want %d", o.code, o.stderr, exitAborted)
+			}
+			for _, p := range []string{jsonl, csvPath} {
+				if b, _ := os.ReadFile(p); string(b) != precious {
+					t.Errorf("%s after a run that ended in the prescan = %q, want it untouched", filepath.Base(p), b)
+				}
+			}
+		})
 	}
 }

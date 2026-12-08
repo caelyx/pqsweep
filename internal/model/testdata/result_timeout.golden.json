@@ -47,7 +47,9 @@
     "classification": null,
     "tier": "NOT_ASSESSED",
     "tier_rank": 9,
-    "reason": "timeout: no TCP connection"
+    "reason": "timeout: no TCP connection",
+    "p256_ca": null,
+    "server_key_p256": null
   },
   "openssl_chain": null,
   "probes": 0,

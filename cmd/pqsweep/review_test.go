@@ -7,12 +7,15 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/caelyx/pqsweep/internal/testutil/fakedns"
 )
 
 func TestNothingAssessedExits4(t *testing.T) {
@@ -70,14 +73,79 @@ func TestInterruptSaysWhatIsHappening(t *testing.T) {
 	}
 }
 
+// invokeInterrupted runs pqsweep and interrupts it after a moment, as a
+// Ctrl-C would. It fails the test if pqsweep doesn't then stop promptly.
+func invokeInterrupted(t *testing.T, inv invocation) outcome {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	inv.ctx = ctx
+	time.AfterFunc(300*time.Millisecond, cancel)
+	done := make(chan outcome, 1)
+	go func() { done <- invoke(t, inv) }()
+	select {
+	case o := <-done:
+		return o
+	case <-time.After(3 * time.Second):
+		t.Fatal("still running 3 s after Ctrl-C")
+	}
+	return outcome{}
+}
+
+// Ctrl-C while targets are read from standard input stops the run at
+// once, and says so.
+func TestInterruptWhileReadingTargets(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close() // lets a reader that is still waiting finish
+	o := invokeInterrupted(t, invocation{args: []string{"-f", "-"}, stdinR: pr, stdinTTY: true})
+	if o.code != exitAborted || o.stdout != "" {
+		t.Errorf("exit %d, stdout %q; want %d and nothing", o.code, o.stdout, exitAborted)
+	}
+	notice := strings.Index(o.stderr, "interrupted: stopping")
+	if last := strings.Index(o.stderr, "interrupted before any endpoint was probed"); notice < 0 || last < notice {
+		t.Errorf("stderr %q; want the notice, then that nothing was probed", o.stderr)
+	}
+}
+
+// Ctrl-C while names are resolved stops the run at once: the notice comes
+// first, nothing is probed, and the output files keep an earlier run's
+// results.
+func TestInterruptWhilePlanning(t *testing.T) {
+	_, silent := fakedns.Listen(t) // takes queries and never answers them
+	resolvers := writeFile(t, "resolvers.txt", silent.LocalAddr().String()+"\n", 0o600)
+	dir := t.TempDir()
+	jsonl, csvPath := filepath.Join(dir, "out.jsonl"), filepath.Join(dir, "out.csv")
+	const precious = "precious results\n"
+	for _, p := range []string{jsonl, csvPath} {
+		if err := os.WriteFile(p, []byte(precious), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o := invokeInterrupted(t, invocation{args: []string{"--resolvers", resolvers, "--jsonl", jsonl, "--csv", csvPath, "www.example.test"}})
+	if o.code != exitAborted {
+		t.Errorf("exit %d, want %d; stderr %q", o.code, exitAborted, o.stderr)
+	}
+	notice := strings.Index(o.stderr, "interrupted: stopping")
+	if last := strings.Index(o.stderr, "interrupted before any endpoint was probed"); notice < 0 || last < notice || strings.Contains(o.stderr, "finishing the probes") {
+		t.Errorf("stderr %q; want the notice, then that nothing was probed", o.stderr)
+	}
+	for _, p := range []string{jsonl, csvPath} {
+		if b, _ := os.ReadFile(p); string(b) != precious {
+			t.Errorf("%s after a run interrupted while planning = %q, want it untouched", filepath.Base(p), b)
+		}
+	}
+}
+
 func TestFatalErrorsStillFlushOutputs(t *testing.T) {
-	// A failing (fake) subfinder aborts with exit 3, after flushing.
+	// A failing (fake) subfinder aborts with exit 3, after flushing
+	// standard output. Nothing was planned, so the CSV file is left as it
+	// was (see TestRunEndedBeforeThePlanKeepsExistingOutputFiles).
 	toolOnPath(t, "subfinder", "echo boom >&2; exit 2\n")
 	csvPath := filepath.Join(t.TempDir(), "out.csv")
 	scopeFile := writeFile(t, "scope.txt", "127.0.0.0/8\n", 0o600)
 	o := invoke(t, invocation{args: []string{"--scope", scopeFile, "--csv", csvPath, "--format", "table", "domain:example.test"}})
 	b, _ := os.ReadFile(csvPath)
-	if o.code != 3 || !strings.Contains(string(b), "tier_rank,tier") || !strings.Contains(o.stdout, "Summary") {
+	if o.code != 3 || len(b) != 0 || !strings.Contains(o.stdout, "Summary") {
 		t.Errorf("exit %d; csv %q; stdout %q", o.code, b, o.stdout)
 	}
 	// Nobody interrupted it: the summary says what did happen.
@@ -169,9 +237,8 @@ func TestFirstRunHints(t *testing.T) {
 }
 
 func TestPrescanTipNamesTheSweepSize(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // nothing is dispatched
-	o := invoke(t, invocation{ctx: ctx, args: []string{"--max-hosts", "100000", "127.0.0.0/19"}})
+	// Interrupted once the tip is given: nothing is dispatched.
+	o := invoke(t, invocation{cancelOn: "tip:", args: []string{"--max-hosts", "100000", "127.0.0.0/19"}})
 	if !strings.Contains(o.stderr, "this sweep has 8,192 endpoints") || !strings.Contains(o.stderr, "naabu (https://") {
 		t.Errorf("stderr %q", o.stderr)
 	}

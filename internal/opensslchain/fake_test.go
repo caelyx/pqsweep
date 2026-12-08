@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/caelyx/pqsweep/internal/model"
 	"github.com/caelyx/pqsweep/internal/probe"
@@ -233,6 +234,31 @@ func TestBothOutputStylesAreRead(t *testing.T) {
 	}
 }
 
+// Only the certificates in openssl's "Certificate chain" section are
+// read: s_client prints whatever application data the server sends after
+// the handshake, and a certificate in it wasn't served in the handshake,
+// even if the data imitates the section.
+func TestOnlyTheChainSectionIsRead(t *testing.T) {
+	full := parsed(t, fx.ChainCert(t, elliptic.P256(), elliptic.P384()))
+	leaf := full[:1]
+	decoy := issueNamed(t, "decoy, not served")
+	appData := "\n" + pemOf(full[1]) + "Certificate chain\n" + pemOf(decoy) + "---\n"
+	for name, out := range map[string]string{"OpenSSL": openSSLStyle(leaf), "LibreSSL": libreSSLStyle(leaf)} {
+		t.Run(name, func(t *testing.T) {
+			r := printing(t, out+appData).checker(Options{}).Check(context.Background(), v4, ownRecord(leaf))
+			oc := r.OpenSSLChain
+			if oc.Result != model.OpenSSLAgrees || len(oc.Certs) != 1 || oc.Certs[0].SHA256 != fingerprint(leaf[0]) {
+				t.Errorf("result %s (%s), %d certificates; want agrees on the leaf alone", oc.Result, deref(oc.Error), len(oc.Certs))
+			}
+		})
+	}
+	// Certificates outside a chain section aren't a chain.
+	r := printing(t, "CONNECTED(00000003)\n---\n"+pemOf(leaf[0])).checker(Options{}).Check(context.Background(), v4, ownRecord(leaf))
+	if oc := r.OpenSSLChain; oc.Result != model.OpenSSLFailed || !strings.Contains(deref(oc.Error), "no certificates") {
+		t.Errorf("result %s (%s); want failed: no certificates", oc.Result, deref(oc.Error))
+	}
+}
+
 // The comparison: the same certificate and the same findings agree; the
 // same certificate with other findings disagrees; another certificate
 // can't be compared.
@@ -299,7 +325,7 @@ func TestFailures(t *testing.T) {
 			"openssl exited with status 1: boom"},
 		{"no certificates", `echo 'CONNECTED(00000003)'; echo '---'; echo 'no peer certificate available'`, "", "openssl's output had no certificates"},
 		{"malformed PEM", `cat "$d/out"`, badBase64, "openssl's output had no certificates"},
-		{"a block that isn't a certificate", `cat "$d/out"`, notACert, "openssl printed a certificate that couldn't be parsed"},
+		{"a block that isn't a certificate", `cat "$d/out"`, "Certificate chain\n" + notACert + "---\n", "openssl printed a certificate that couldn't be parsed"},
 		{"killed by a signal", `kill -9 $$`, "", "openssl was killed"},
 	}
 	for _, c := range cases {
@@ -423,6 +449,27 @@ func TestServerSuppliedNamesAreCappedAndMadeSafe(t *testing.T) {
 		if n := len([]rune(s)); n > maxName+200 {
 			t.Errorf("%s is %d characters; want it capped", what, n)
 		}
+	}
+}
+
+// A subject or issuer is cut by the rule the probe applies to the names it
+// records: at most 255 bytes, before a character rather than inside one,
+// ending "…". Counting characters instead let a name of multi-byte
+// characters run to four times that.
+func TestSubjectAndIssuerAreCutToTheProbesLimit(t *testing.T) {
+	name := "x" + strings.Repeat("é", 400) // a 2-byte character straddles the limit
+	chain := []*x509.Certificate{issueNamed(t, name)}
+	r := printing(t, openSSLStyle(chain)).checker(Options{}).Check(context.Background(), v4, ownRecord(chain))
+	c := r.OpenSSLChain.Certs[0]
+	for what, s := range map[string]string{"subject": c.Subject, "issuer": c.Issuer} {
+		if len(s) > 255+len("…") || !strings.HasSuffix(s, "…") || !utf8.ValidString(s) || model.SafeText(s) != s {
+			t.Errorf("%s is %d bytes (%q…); want valid UTF-8 cut to at most 255 bytes and marked", what, len(s), s[:min(len(s), 12)])
+		}
+	}
+	short := issueNamed(t, "www.example.com")
+	r = printing(t, openSSLStyle([]*x509.Certificate{short})).checker(Options{}).Check(context.Background(), v4, ownRecord([]*x509.Certificate{short}))
+	if got := r.OpenSSLChain.Certs[0].Subject; got != "CN=www.example.com" {
+		t.Errorf("subject = %q, want a short name unchanged", got)
 	}
 }
 

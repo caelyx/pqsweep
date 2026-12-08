@@ -100,38 +100,62 @@ type NameOptions struct {
 
 // name is one host to resolve, merged across every target that produced it.
 type name struct {
-	host     string
-	inputs   []string
-	asserted bool         // typed by the user (an FQDN or an enumeration apex)
-	source   model.Source // enumerator, for derived names
-	domain   string       // the enumerated domain it was found under, for derived names
-	ports    []uint16
-	hasPort  map[uint16]bool // the ports in ports
+	host   string
+	inputs []string
+	// typedOn holds the ports it was typed by the user with (as an FQDN
+	// or an enumeration apex): it is asserted on those ports only. On the
+	// others it came from enumeration.
+	typedOn map[uint16]bool
+	source  model.Source // enumerator, for the ports it was found on
+	domain  string       // the enumerated domain it was found under, for derived names
+	ports   []uint16
+	hasPort map[uint16]bool // the ports in ports
+}
+
+func newName(host string) *name {
+	return &name{host: host, typedOn: map[uint16]bool{}, hasPort: map[uint16]bool{}}
+}
+
+// typed reports whether the user typed the name, on any port.
+func (n *name) typed() bool { return len(n.typedOn) > 0 }
+
+// sourceOn is the source of the name's records on port p.
+func (n *name) sourceOn(p uint16) model.Source {
+	if n.typedOn[p] {
+		return model.SourceInput
+	}
+	return n.source
 }
 
 // PlanNames turns FQDN and domain targets into jobs:
 // domains are enumerated (unless NoEnum) and their apex probed as an FQDN;
 // every name is resolved; user-asserted names are probed whatever their
-// address; derived names are probed only if their address is in scope (or
-// IncludeOutOfScope, except at special-purpose addresses), and are
-// otherwise emitted as skipped_out_of_scope.
+// address, on the ports they were typed with; derived names, and typed
+// names on ports only enumeration gave them, are probed only if their
+// address is in scope (or IncludeOutOfScope, except at special-purpose
+// addresses), and are otherwise emitted as skipped_out_of_scope.
 // Unresolvable names are emitted with status nxdomain or dns_error.
 func PlanNames(ctx context.Context, ts []model.Target, o NameOptions) ([]Job, error) {
 	names := map[string]*name{}
 	add := func(host, input string, asserted bool, source model.Source, ports []uint16) {
 		n := names[host]
 		if n == nil {
-			n = &name{host: host, source: source, hasPort: map[uint16]bool{}}
+			n = newName(host)
 			names[host] = n
 		}
 		if !slices.Contains(n.inputs, input) {
 			n.inputs = append(n.inputs, input)
 		}
-		n.asserted = n.asserted || asserted
+		if !asserted && n.source == "" {
+			n.source = source
+		}
 		for _, p := range ports {
 			if !n.hasPort[p] { // a set: -p 1-65535 would make a scan of n.ports quadratic
 				n.hasPort[p] = true
 				n.ports = append(n.ports, p)
+			}
+			if asserted {
+				n.typedOn[p] = true
 			}
 		}
 	}
@@ -201,13 +225,14 @@ func PlanNames(ctx context.Context, ts []model.Target, o NameOptions) ([]Job, er
 	dropped := map[string]int{}
 	for i, h := range hosts {
 		n := names[h]
-		if !n.asserted && n.source == model.SourceDNSX && checks.onlyWildcard(n.domain, lookups[i]) {
+		if !n.typed() && n.source == model.SourceDNSX && checks.onlyWildcard(n.domain, lookups[i]) {
 			dropped[n.domain]++ // found only because it resolves, and so does every name there
 			continue
 		}
 		js := nameJobs(n, lookups[i], o, checks)
 		if o.Verify != nil {
 			js = o.Verify.replan(ctx, n, lookups[i], js, o, checks)
+			o.Verify.remember(h, lookups[i].Addrs, js)
 		}
 		jobs = append(jobs, js...)
 	}
@@ -242,14 +267,10 @@ func interleaveByIP(jobs []Job) []Job {
 }
 
 func nameJobs(n *name, l discover.Lookup, o NameOptions, checks madeUpChecks) []Job {
-	source := n.source
-	if n.asserted {
-		source = model.SourceInput
-	}
 	base := func(ep model.Endpoint) model.Result {
 		r := probe.Blank(ep, time.Now())
 		host := n.host
-		r.FQDN, r.Inputs, r.Source = &host, n.inputs, source
+		r.FQDN, r.Inputs, r.Source = &host, n.inputs, n.sourceOn(ep.Port)
 		if l.Canonical != "" {
 			r.CNAMEChain = []string{l.Canonical}
 		}
@@ -269,7 +290,7 @@ func nameJobs(n *name, l discover.Lookup, o NameOptions, checks madeUpChecks) []
 			ep := model.Endpoint{Port: p, SNI: n.host}
 			b := base(ep)
 			b.Status, b.Scope = status, model.ScopeUnknown
-			if n.asserted {
+			if n.typedOn[p] {
 				b.Scope = model.ScopeAsserted
 			}
 			if l.Err != nil {
@@ -288,7 +309,7 @@ func nameJobs(n *name, l discover.Lookup, o NameOptions, checks madeUpChecks) []
 			ep := model.Endpoint{IP: a, Port: p, SNI: n.host}
 			b := base(ep)
 			switch {
-			case n.asserted:
+			case n.typedOn[p]:
 				b.Scope = model.ScopeAsserted
 			case o.Scope.Contains(a):
 				b.Scope = model.ScopeIn

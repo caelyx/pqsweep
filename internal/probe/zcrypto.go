@@ -13,15 +13,101 @@ import (
 	"crypto/x509"
 	"errors"
 	"net"
+	"runtime"
+	"sync/atomic"
 	"time"
 
 	ztls "github.com/zmap/zcrypto/tls"
 )
 
-type zcryptoEngine struct{}
+// zcryptoEngine runs each zcrypto handshake on a goroutine of its own and
+// stops waiting for it when ctx ends (the attempt's deadline, or the run
+// being interrupted). zcrypto checks certificate and handshake signatures
+// even with InsecureSkipVerify set, and doesn't bound the size of an RSA
+// public exponent, so a hostile server can make one handshake take
+// minutes of CPU that no deadline interrupts. Such a handshake is
+// abandoned: the attempt ends as failAbandoned (inconclusive), the caller
+// closes the connection, and the goroutine is left to finish on its own.
+type zcryptoEngine struct {
+	inner     engine               // the handshake itself: zcryptoHandshake, except in tests
+	abandoned *abandonedHandshakes // the process-wide count of abandoned ones
+}
 
-func (zcryptoEngine) handshake(ctx context.Context, conn net.Conn, a attempt) outcome {
-	var o outcome
+// Why a zcrypto attempt ended inconclusive without an answer.
+var (
+	errZcryptoAbandoned = errors.New(causeAbandoned)
+	errZcryptoBusy      = errors.New(causeZcryptoBusy)
+)
+
+func (z zcryptoEngine) handshake(ctx context.Context, conn net.Conn, a attempt) outcome {
+	// Buffered, so the goroutine can always deliver and finish, even when
+	// nothing is left to receive.
+	done := make(chan outcome, 1)
+	go func() { done <- z.inner.handshake(ctx, conn, a) }()
+	select {
+	case o := <-done:
+		return o
+	case <-ctx.Done():
+	}
+	// A handshake waiting on the network ends as soon as ctx does (it
+	// closes the connection); only one busy computing goes on.
+	grace := time.NewTimer(abandonGrace)
+	defer grace.Stop()
+	select {
+	case o := <-done:
+		return o
+	case <-grace.C:
+	}
+	z.abandoned.n.Add(1)
+	go func() {
+		<-done
+		z.abandoned.n.Add(-1)
+	}()
+	return outcome{fail: failAbandoned, err: errZcryptoAbandoned}
+}
+
+// abandonGrace is how long a zcrypto handshake may take to return once its
+// context has ended before it is abandoned.
+const abandonGrace = 250 * time.Millisecond
+
+// decline refuses new zcrypto attempts while too many abandoned
+// handshakes are still running.
+func (z zcryptoEngine) decline() error {
+	if z.abandoned.full() {
+		return errZcryptoBusy
+	}
+	return nil
+}
+
+// abandonedHandshakes counts abandoned handshakes that are still running.
+type abandonedHandshakes struct {
+	n     atomic.Int64
+	limit func() int64
+}
+
+// full reports whether the count has reached the limit.
+func (h *abandonedHandshakes) full() bool { return h.n.Load() >= h.limit() }
+
+// zcryptoAbandoned counts the process's abandoned zcrypto handshakes. Each
+// keeps a CPU core busy, so new zcrypto attempts are declined (and are
+// inconclusive) while half the cores are taken by them: a set of hostile
+// servers can then slow a scan down by about half, but not stop it, and
+// crypto/tls probes, which have no such cost, carry on. One is allowed on a
+// single core, so zcrypto probes still run there. The limit is checked
+// before each attempt, not reserved, so attempts already under way when it
+// is reached can still be abandoned: at worst the limit plus the number of
+// probes running at once.
+var zcryptoAbandoned = abandonedHandshakes{limit: func() int64 {
+	return int64(max(1, runtime.GOMAXPROCS(0)/2))
+}}
+
+// zcryptoHandshake is the zcrypto handshake itself. zcryptoEngine runs it on
+// its own goroutine, which may outlive the attempt: everything it writes
+// must be its own (the outcome is a local, delivered when it returns).
+type zcryptoHandshake struct{}
+
+func (zcryptoHandshake) handshake(ctx context.Context, conn net.Conn, a attempt) outcome {
+	var o outcome // this goroutine's own: GetClientCertificate writes it
 	cfg := &ztls.Config{
 		InsecureSkipVerify:       true,
 		MinVersion:               a.minVersion,

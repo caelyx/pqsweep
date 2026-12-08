@@ -47,7 +47,7 @@ func fakeOpenSSL(t *testing.T) string {
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = version ]; then echo 'OpenSSL 9.9.9 (fake)'; exit 0; fi\n" +
 		"echo \"$*\" >> '" + runs + "'\n" +
-		"echo 'CONNECTED(00000003)'; cat '" + pemFile + "'\n"
+		"printf 'CONNECTED(00000003)\\n---\\nCertificate chain\\n'; cat '" + pemFile + "'; echo ---\n"
 	bin := filepath.Join(dir, "openssl")
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)

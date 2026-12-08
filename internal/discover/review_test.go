@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,28 @@ func TestToolOutputWithOverlongLinesIsNotTruncated(t *testing.T) {
 	open, err := Naabu{Path: naabu}.Open(context.Background(), []netip.AddrPort{ap("10.0.0.1:443"), ap("10.0.0.2:443")})
 	if err != nil || len(open) != 2 {
 		t.Errorf("open = %v, err = %v; the endpoints on and after the long line must count", open, err)
+	}
+}
+
+// A line is read up to maxLineLen: a longer one counts as unreadable, and
+// the rest of the tool's output is still read, so the tool isn't left
+// blocked writing it.
+func TestToolOutputLineLengthIsCapped(t *testing.T) {
+	done := filepath.Join(t.TempDir(), "done")
+	path := script(t, "subfinder", `echo '{"host":"a.example.com"}'
+printf '{"host":"long.example.com","pad":"'; head -c `+strconv.Itoa(2*maxLineLen)+` /dev/zero | tr '\0' x; echo '"}'
+echo '{"host":"b.example.com"}'
+head -c `+strconv.Itoa(4*maxLineLen)+` /dev/zero | tr '\0' '\n'
+touch '`+done+`'
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	names, err := Subfinder{Path: path}.Enumerate(ctx, "example.com")
+	if err == nil || !strings.Contains(err.Error(), "printed 1 line that pqsweep couldn't read") || !strings.Contains(err.Error(), `{"host":"long.example.com","pad":"xxx`) {
+		t.Errorf("names %v, err %v; want an error for the one overlong line, quoting its start", names, err)
+	}
+	if _, err := os.Stat(done); err != nil {
+		t.Errorf("subfinder didn't get to the end of its output: %v", err)
 	}
 }
 

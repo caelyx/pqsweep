@@ -89,7 +89,8 @@ func TestDNSXGetsTheSystemResolvers(t *testing.T) {
 	argsFile := filepath.Join(t.TempDir(), "args")
 	// The fake fails, so the run stops before pqsweep resolves anything
 	// with the real system resolver.
-	toolOnPath(t, "dnsx", `echo "$@" > '`+argsFile+"'\nexit 1\n")
+	// dnsx is given the resolvers in a file: the fake keeps a copy.
+	toolOnPath(t, "dnsx", `while [ $# -gt 0 ]; do if [ "$1" = -r ]; then cat "$2" > '`+argsFile+`'; fi; shift; done`+"\nexit 1\n")
 	args := []string{"--active", "--wordlist", words, "--scope", scopeFile, "domain:example.test"}
 
 	old := resolvConfPath
@@ -97,8 +98,8 @@ func TestDNSXGetsTheSystemResolvers(t *testing.T) {
 	resolvConfPath = writeFile(t, "resolv.conf", "nameserver 127.0.0.1\nnameserver ::1\n", 0o600)
 	o := invoke(t, invocation{args: args})
 	got, _ := os.ReadFile(argsFile)
-	if o.code != 3 || !strings.Contains(string(got), "-r 127.0.0.1:53,[::1]:53") {
-		t.Errorf("exit %d, dnsx args %q, stderr %q", o.code, got, o.stderr)
+	if o.code != 3 || string(got) != "127.0.0.1:53\n[::1]:53\n" {
+		t.Errorf("exit %d, dnsx resolvers %q, stderr %q", o.code, got, o.stderr)
 	}
 
 	// No usable resolver: a usage error that says what to do, and no run.
@@ -133,6 +134,22 @@ func TestNonPositiveTimeoutsAreUsageErrors(t *testing.T) {
 		if code != 1 || !strings.Contains(stderr.String(), args[0]+" must be ") || stdout.String() != "" {
 			t.Errorf("%v: exit %d, stderr %q, stdout %q", args, code, stderr.String(), stdout.String())
 		}
+	}
+}
+
+// A --rate too large for naabu's and dnsx's integer rates (it overflowed
+// int above about 9.2e18, giving them a negative rate) is a usage error.
+func TestRateAboveTheMaximumIsAUsageError(t *testing.T) {
+	for _, rate := range []string{"1000001", "9.3e18", "1e300"} {
+		var stdout, stderr strings.Builder
+		code := run(t.Context(), []string{"--rate", rate, "127.0.0.1"}, strings.NewReader(""), &stdout, &stderr, func(string) string { return "" }, terminals{})
+		if code != exitUsage || !strings.Contains(stderr.String(), "--rate must be at most 1000000") {
+			t.Errorf("--rate %s: exit %d, stderr %q", rate, code, stderr.String())
+		}
+	}
+	// The maximum itself is accepted.
+	if o := invokeCancelled(t, []string{"--rate", "1000000", "127.0.0.1"}); o.code == exitUsage {
+		t.Errorf("--rate 1000000: exit %d, stderr %q", o.code, o.stderr)
 	}
 }
 
