@@ -285,3 +285,9 @@ func InterceptionSummary(rs []model.Result) []string {
 	}
 	return lines
 }
+
+// verifiedNote says that the address probed came from --verify-dns, and
+// what the configured resolver had answered.
+func verifiedNote(d *model.DNSInfo) string {
+	return "address from " + strings.TrimPrefix(d.Resolver, "verify-dns ") + " via --verify-dns (the configured resolver answered " + strings.Join(d.ConfiguredAnswer, ", ") + ")"
+}

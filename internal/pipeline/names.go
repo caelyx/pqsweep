@@ -93,6 +93,9 @@ type NameOptions struct {
 	MadeUpLabel func() string
 	// Warn, if set, receives warnings for the operator.
 	Warn func(string)
+	// Verify, with --verify-dns, asks a second resolver about names whose
+	// answer looks like a substitute.
+	Verify *Verifier
 }
 
 // name is one host to resolve, merged across every target that produced it.
@@ -180,6 +183,9 @@ func PlanNames(ctx context.Context, ts []model.Target, o NameOptions) ([]Job, er
 		o.OnResolve(len(hosts))
 	}
 	checks := checkMadeUpNames(ctx, o, slices.Sorted(maps.Keys(enumerated)))
+	if o.Verify != nil {
+		o.Verify.checks = checks
+	}
 	lookups := make([]discover.Lookup, len(hosts))
 	var g errgroup.Group
 	g.SetLimit(discover.DefaultConcurrency)
@@ -199,7 +205,11 @@ func PlanNames(ctx context.Context, ts []model.Target, o NameOptions) ([]Job, er
 			dropped[n.domain]++ // found only because it resolves, and so does every name there
 			continue
 		}
-		jobs = append(jobs, nameJobs(n, lookups[i], o, checks)...)
+		js := nameJobs(n, lookups[i], o, checks)
+		if o.Verify != nil {
+			js = o.Verify.replan(ctx, n, lookups[i], js, o, checks)
+		}
+		jobs = append(jobs, js...)
 	}
 	checks.warn(o, dropped)
 	return interleaveByIP(jobs), nil

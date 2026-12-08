@@ -1,11 +1,21 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/csv"
 	"fmt"
+	"io"
+	"math/big"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/caelyx/pqsweep/internal/model"
 	"github.com/caelyx/pqsweep/internal/pipeline"
@@ -140,5 +150,76 @@ func TestResolverThatAnswersEverythingEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(o.stderr, "it answers names that don't exist") {
 		t.Errorf("stderr lacks the warning:\n%s", o.stderr)
+	}
+}
+
+// certServerAt is certServer on a chosen address.
+func certServerAt(t *testing.T, addr, cn string, sans []string) {
+	t.Helper()
+	k, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(9), Subject: pkix.Name{CommonName: cn}, DNSNames: sans,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, k)
+	ln, err := tls.Listen("tcp", addr, &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: k}}})
+	if err != nil {
+		t.Skipf("can't listen on %s: %v", addr, err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); c.(*tls.Conn).Handshake(); io.Copy(io.Discard, c) }()
+		}
+	}()
+}
+
+// --verify-dns with a clean resolver: names it says don't exist are
+// nxdomain; names it gives an address are probed there.
+func TestVerifyDNSEndToEnd(t *testing.T) {
+	addr := certServer(t, "Portal", nil)
+	port := strings.Split(addr, ":")[1]
+	zone, names := filteredNames(t, 25)
+	clean := fakedns.Zone{}
+	var real []string
+	for _, n := range names[20:] {
+		clean[n] = fakedns.Records{A: []string{"127.0.0.2"}}
+		real = append(real, n)
+	}
+	certServerAt(t, "127.0.0.2:"+port, "real", real)
+	dns, verify := fakedns.Start(t, zone), fakedns.Start(t, clean)
+	resolvers := writeFile(t, "resolvers.txt", dns.Addr+"\n", 0o600)
+
+	o := invoke(t, invocation{args: append([]string{"--resolvers", resolvers, "--verify-dns", verify.Addr, "-p", port}, names...)})
+	if o.code != exitOK {
+		t.Fatalf("exit %d; stderr %s", o.code, o.stderr)
+	}
+	if n := len(strings.Split(strings.TrimSpace(o.stdout), "\n")); n != 25 {
+		t.Fatalf("%d records, want 25", n)
+	}
+	for name, r := range records(t, o.stdout) {
+		if r.DNS == nil || r.DNS.Resolver != "verify-dns "+verify.Addr || len(r.DNS.ConfiguredAnswer) != 1 || r.DNS.ConfiguredAnswer[0] != "127.0.0.1" {
+			t.Fatalf("%s: dns %+v", name, r.DNS)
+		}
+		if slices.Contains(real, name) {
+			if r.Status != model.StatusOK || r.IP != "127.0.0.2" || r.Assessment.Tier != model.TierGood ||
+				!strings.Contains(r.Assessment.Reason, "address from "+verify.Addr+" via --verify-dns (the configured resolver answered 127.0.0.1)") {
+				t.Errorf("%s: %s at %s, %s %q", name, r.Status, r.IP, r.Assessment.Tier, r.Assessment.Reason)
+			}
+			continue
+		}
+		if r.Status != model.StatusNXDomain || r.IP != "" ||
+			r.Assessment.Reason != "NXDOMAIN: the configured resolver answered 127.0.0.1 (probably a block page); --verify-dns "+verify.Addr+" says no such host" {
+			t.Errorf("%s: %s %q", name, r.Status, r.Assessment.Reason)
+		}
+	}
+}
+
+func TestVerifyDNSRejectsANonAddress(t *testing.T) {
+	o := invoke(t, invocation{args: []string{"--verify-dns", "dns.example", "www.example.test"}})
+	if o.code != exitUsage || !strings.Contains(o.stderr, "--verify-dns") {
+		t.Errorf("exit %d, stderr %s", o.code, o.stderr)
 	}
 }

@@ -197,6 +197,14 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return usage(err)
 		}
 	}
+	var verifier *pipeline.Verifier
+	if f.verifyDNS != "" {
+		server, err := pipeline.ParseVerifyDNS(f.verifyDNS)
+		if err != nil {
+			return usage(err)
+		}
+		verifier = pipeline.NewVerifier(discover.NewResolver([]string{server}, f.ipv6, 0), server)
+	}
 	if f.active {
 		if err := checkWordlist(f.wordlist); err != nil {
 			return usage(err)
@@ -289,7 +297,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		live.Stage("enumerating subdomains of " + strings.Join(enumerating, ", "))
 	}
 	tools := discover.ToolOptions{Wordlist: f.wordlist, Resolvers: dnsxServers, Rate: f.rate, Warn: func(msg string) { log.Warn(msg) }}
-	nameJobs, err := pipeline.PlanNames(ctx, targets, pipeline.NameOptions{
+	nameOpts := pipeline.NameOptions{
 		Resolver:          discover.NewResolver(servers, f.ipv6, 0),
 		Enumerator:        discover.EnumeratorFor(f.active, tools),
 		Scope:             inScope,
@@ -299,7 +307,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		AllIPs:            f.allIPs,
 		OnResolve:         func(n int) { live.Stage("resolving " + report.FormatCount(uint64(n)) + " names") },
 		Warn:              func(msg string) { log.Warn(msg) },
-	})
+		Verify:            verifier,
+	}
+	nameJobs, err := pipeline.PlanNames(ctx, targets, nameOpts)
 	if errors.Is(err, pipeline.ErrTooLarge) {
 		return refuse(err)
 	}
@@ -371,7 +381,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	// through the grouper, once, with its final status: records that may
 	// be in a suspect shared-certificate group are held until their
 	// address is finished.
-	grouper := pipeline.NewGrouper(nameJobs, inScope, func(r model.Result) {
+	write := func(r model.Result) {
 		live.Add(r)
 		if outs.write(r) != nil {
 			cancelRun() // an output is gone: stop, and write what we have to the others
@@ -385,18 +395,47 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			assessed++
 		}
 		failed = failed || failOn.Triggered(r)
+	}
+	// With --verify-dns, names the probes show were intercepted wait for
+	// the second resolver.
+	var pending []model.Result
+	grouper := pipeline.NewGrouper(nameJobs, inScope, func(r model.Result) {
+		if verifier != nil && r.Status == model.StatusIntercepted {
+			pending = append(pending, r)
+			return
+		}
+		write(r)
 	})
-	interrupted := pipeline.Run(runCtx, jobs, prober, pipeline.Options{
+	runOpts := pipeline.Options{
 		Concurrency: concurrency,
 		PerHost:     f.perHost,
 		Grace:       f.timeout,
 		Tool:        model.Tool{Version: versionString(), Go: runtime.Version()},
 		CrossCheck:  crossCheck,
-	}, func(r model.Result) {
+	}
+	interrupted := pipeline.Run(runCtx, jobs, prober, runOpts, func(r model.Result) {
 		grouper.Add(r)
-		live.Held(grouper.Held())
+		live.Held(grouper.Held() + len(pending))
 	})
 	grouper.Flush() // a run cut short: decide on what came in
+	if len(pending) > 0 {
+		if interrupted {
+			for _, r := range pending {
+				write(r)
+			}
+		} else {
+			// Ask the second resolver, then probe what it answered:
+			// through a grouper of its own, but never asked again.
+			live.Stage(fmt.Sprintf("asking --verify-dns about %s", plural(uint64(len(pending)), "intercepted endpoint")))
+			now, again := verifier.Recheck(runCtx, pending, nameOpts)
+			for _, r := range now {
+				write(r)
+			}
+			second := pipeline.NewGrouper(again, inScope, write)
+			interrupted = pipeline.Run(runCtx, slices.Values(again), prober, runOpts, second.Add)
+			second.Flush()
+		}
+	}
 	live.Held(0)
 	live.Stop()
 	// A run cut short without a signal was stopped by a failed output.

@@ -184,6 +184,9 @@ func statusCause(r model.Result) (cause, detail string) {
 	case model.StatusSkippedOutOfScope:
 		return causeOutOfScope, errText
 	case model.StatusNXDomain:
+		if r.DNS != nil && r.DNS.ConfiguredAnswer != nil {
+			return causeNXDomain, errText // what each resolver said
+		}
 		return causeNXDomain, ""
 	case model.StatusDNSError:
 		if r.Cause.Kind == model.CauseLookup && r.Cause.Detail != "" {
@@ -243,6 +246,9 @@ func Assess(r model.Result) model.Assessment {
 		}
 		if tier != model.TierNotAssessed && r.Cert != nil && r.Cert.CoversName != nil && *r.Cert.CoversName == model.No {
 			reason += " · " + coverageNote
+		}
+		if tier != model.TierNotAssessed && r.DNS != nil && r.DNS.ConfiguredAnswer != nil {
+			reason += " · " + verifiedNote(r.DNS)
 		}
 		if tier != model.TierNotAssessed { // as for the count and --fail-on (HasP256CA)
 			reason += certKeyNotes(r.CertKeys) + crossCheckNote(r.OpenSSLChain)

@@ -158,3 +158,24 @@ func TestInterceptionSummary(t *testing.T) {
 		t.Error("lines with no interception")
 	}
 }
+
+// After --verify-dns: an NXDOMAIN says what the configured resolver
+// answered; an address from the second resolver is noted on the verdict.
+func TestVerifyDNSWording(t *testing.T) {
+	nx := model.Result{Status: model.StatusNXDomain,
+		Error: ptrS("the configured resolver answered 208.91.112.55 (probably a block page); --verify-dns 192.0.2.53:53 says no such host"),
+		DNS:   &model.DNSInfo{Resolver: "verify-dns 192.0.2.53:53", ConfiguredAnswer: []string{"208.91.112.55"}}}
+	if a := Assess(nx); a.Reason != "NXDOMAIN: the configured resolver answered 208.91.112.55 (probably a block page); --verify-dns 192.0.2.53:53 says no such host" || a.Cause != "NXDOMAIN" {
+		t.Errorf("nxdomain: %q (cause %q)", a.Reason, a.Cause)
+	}
+	if a := Assess(model.Result{Status: model.StatusNXDomain, Error: ptrS("lookup x: no such host")}); a.Reason != "NXDOMAIN" {
+		t.Errorf("plain nxdomain: %q", a.Reason)
+	}
+	r := goodPQ(tri(yes))
+	r.DNS = &model.DNSInfo{Resolver: "verify-dns 192.0.2.53:53", ConfiguredAnswer: []string{"208.91.112.55"}}
+	if a := Assess(r); a.Tier != model.TierGood || !strings.HasSuffix(a.Reason, " · address from 192.0.2.53:53 via --verify-dns (the configured resolver answered 208.91.112.55)") {
+		t.Errorf("verified: %s %q", a.Tier, a.Reason)
+	}
+}
+
+func ptrS(s string) *string { return &s }
