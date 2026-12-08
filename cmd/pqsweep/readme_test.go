@@ -120,7 +120,7 @@ func TestReadmeTiesVerdictTierAndResultTogether(t *testing.T) {
 	}
 	output := readmeSection(t, "Output")
 	for _, column := range []string{"tier_rank", "tier", "reason", "error", "classification", "default_group", "classical_accepted",
-		"large_clienthello_intolerance", "mtls_required", "legacy_tls", "status", "scope", "source", "cname_chain", "sni"} {
+		"large_clienthello_intolerance", "mtls_required", "legacy_tls", "status", "scope", "source", "cname_chain", "resolver", "covers_name", "sni"} {
 		if !regexp.MustCompile("\\| `" + column + "`").MatchString(output) {
 			t.Errorf("README's CSV column legend has no row for %s", column)
 		}
@@ -243,5 +243,39 @@ func TestReadmeExplainsTheOpenSSLCrossCheck(t *testing.T) {
 	}
 	if usage := fs.Lookup("openssl").Usage; !strings.Contains(usage, "changes no verdict") || !strings.Contains(usage, "not the path Chrome would build") {
 		t.Errorf("--openssl help doesn't say what it doesn't do:\n%s", usage)
+	}
+}
+
+// The README says what the DNS-interception checks detect and, as
+// plainly, what they don't: no flag never proves a DNS answer genuine.
+func TestReadmeExplainsDNSInterception(t *testing.T) {
+	for heading, wants := range map[string][]string{
+		"What a result does and doesn't tell you": {"`intercepted`", `block page`, `doesn't prove the DNS answer was genuine`, `certificate covers that name`, `pqsweep establishes only the second`},
+		"Scope and authorisation":                 {`first defence`, `skipped as out of scope`},
+		"How it works":                            {`10 names`, `covers none of them`, `held back`, `made-up name`, `inside .--scope.`, `FortiGuard`, `Cisco Umbrella`},
+		"Known limitations":                       {`isn't detected`, `TLS inspection`, `network path`, `certificate covers`},
+		"Flags":                                   {"`--verify-dns`", `Quad9`, "`intercepted`", `including names you typed`, `(?i)off by default`},
+		"Exit status":                             {"`intercepted`"},
+		"Output":                                  {"`covers_name`", "`resolver`", "`intercepted`", `held back`, "`dns.configured_answer`"},
+	} {
+		section := regexp.MustCompile(`\s+`).ReplaceAllString(readmeSection(t, heading), " ")
+		for _, want := range wants {
+			if !regexp.MustCompile(want).MatchString(section) {
+				t.Errorf("README %q section has no match for %s", heading, want)
+			}
+		}
+	}
+	fs, _, err := parseFlags(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := fs.Lookup("verify-dns").Usage
+	for _, want := range []string{"off by default", "including names you typed", "doesn't filter"} {
+		if !strings.Contains(usage, want) {
+			t.Errorf("--verify-dns help lacks %q:\n%s", want, usage)
+		}
+	}
+	if !strings.Contains(fs.Lookup("fail-on").Usage, "intercepted") {
+		t.Error("--fail-on help doesn't list intercepted")
 	}
 }

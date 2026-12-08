@@ -38,11 +38,11 @@ pqsweep assesses TLS key exchange only. Certificates are checked only for ECDSA 
 | `GOOD` (green) | A browser-like client negotiates a hybrid PQ key-exchange group (`X25519MLKEM768`) with this endpoint, or the endpoint accepts only PQ key exchange. | Nothing for key exchange. `GOOD` says no more than that. |
 | `RECONFIGURE` (amber) | The endpoint supports PQ, but a browser-like client gets a classical group, can't connect, or its handshake was inconclusive (the reason says which). | Enable or prefer `X25519MLKEM768` in the TLS configuration. |
 | `UPGRADE` (red) | No PQ key exchange: TLS 1.3 without PQ groups, TLS 1.2 or older, or something on the path drops the larger PQ handshake. | Upgrade the TLS software, or fix the middlebox. For TLS 1.3 without PQ groups, try enabling `X25519MLKEM768` first. |
-| `NOT_ASSESSED` (dim) | Not established: unreachable, not TLS, handshake failed, out of scope, DNS failure, or the PQ probes didn't complete. It is not a pass. | Read the reason. |
+| `NOT_ASSESSED` (dim) | Not established: unreachable, not TLS, handshake failed, out of scope, DNS failure, the PQ probes didn't complete, or the DNS answer looks like a filter's block page (`intercepted`). It is not a pass. | Read the reason. |
 
 One name, three places: the **verdict** is the word in the table's RESULT column (the reason follows it), the `tier` column of the CSV and the `assessment.tier` field of the JSON Lines. `tier_rank` is the same thing as a number for sorting: 1, 2, 3, and 9 for `NOT_ASSESSED`. `--fail-on` also accepts the colour names: `amber` for RECONFIGURE or worse, `red` for UPGRADE.
 
-The verdict word is always printed, so the meaning never depends on colour alone. Accepting TLS 1.0 or 1.1 doesn't change the verdict, but it adds `· TLS 1.0/1.1 enabled` to the reason. ECDSA P-256 keys in the certificate chain add notes the same way (see [What a result tells you](#what-a-result-does-and-doesnt-tell-you)).
+The verdict word is always printed, so the meaning never depends on colour alone. Accepting TLS 1.0 or 1.1 doesn't change the verdict, but it adds `· TLS 1.0/1.1 enabled` to the reason. A certificate that doesn't cover the name it was asked for adds `· certificate doesn't cover this name`. ECDSA P-256 keys in the certificate chain add notes the same way (see [What a result tells you](#what-a-result-does-and-doesnt-tell-you)).
 
 The CSV and JSON Lines also record the factual classification behind each verdict:
 
@@ -68,7 +68,8 @@ The CSV and JSON Lines also record the factual classification behind each verdic
 
   Under its summary, the table counts the endpoints with a CA note, and `--fail-on p256-ca` turns any of them into exit status 2: the notes, the count and `--fail-on` cover the same endpoints. The announcement doesn't say how locally installed or enterprise roots will be treated, and `pqsweep` doesn't know.
 - **An optional cross-check of the served chain: `--openssl`.** It runs `openssl s_client -showcerts` against the same address and port, and reads openssl's copy of the certificates with the same code as `pqsweep`'s own (see [How it works](#how-it-works)). That confirms **what was served**, through an independent TLS client and an independent reader of the wire format, and gives each certificate's subject and issuer. Like `pqsweep`, openssl sees only the certificates the server sent: it doesn't fetch missing ones, consult a root store or build the path Chrome would build. So it can't confirm an `inferred` finding (about a key that wasn't sent), or show which path Chrome would choose. It never changes the verdict, an existing note or `--fail-on`. When openssl's copy disagrees with `pqsweep`'s, or openssl was sent a different server certificate, a note says so; the table counts the outcomes under its summary, and the CSV and JSON Lines record them.
-- **The endpoint assessed is whatever terminates TLS at that address.** That may be a CDN edge, a load balancer or a TLS-inspecting proxy, and it may differ from the origin server. Behind a CDN, the verdict describes the connection from clients to the edge; the connection from the edge to the origin isn't seen. On a network that inspects TLS, every endpoint can report the inspecting device's key exchange. If a whole sweep comes back with one identical verdict, check from another network.
+- **The endpoint assessed is whatever terminates TLS at that address.** That may be a CDN edge, a load balancer or a TLS-inspecting proxy, and it may differ from the origin server. Behind a CDN, the verdict describes the connection from clients to the edge; the connection from the edge to the origin isn't seen. On a network that inspects TLS, every endpoint can report the inspecting device's key exchange. If a whole sweep comes back with one identical verdict, check from another network. A DNS filter can also answer for a name it blocks with the address of its own block page; `pqsweep` reports the names it can recognise as sent there as `intercepted`, `NOT_ASSESSED`, not with the block page's verdict (see [How it works](#how-it-works)).
+- **Two claims, one established.** A result for a name rests on two claims: that the DNS answer was the name's genuine address, and that the server at that address is the name's server. pqsweep establishes only the second, and only weakly: it records whether the certificate covers that name, without validating it. No flag and no clean result proves the DNS answer was genuine. A name whose answer was substituted by a filter that `pqsweep` doesn't recognise, served a certificate that covers it (as TLS inspection does), is assessed like any other. A clean result doesn't prove the DNS answer was genuine; when it matters, compare with `--verify-dns` or a scan from another network.
 - **`inconclusive` and `NOT_ASSESSED` mean not established.** They don't mean "no", and they don't mean the endpoint is fine. A probe is `inconclusive` when it timed out or its connection was closed without a TLS alert. An endpoint is `NOT_ASSESSED` when it couldn't be reached, didn't speak TLS, was out of scope, or its PQ probes didn't complete. `--fail-on` is never met by either.
 - **How far the results have been checked.** `pqsweep` has been compared with an independent tool (`testssl.sh`) on only 2 endpoints: one `GOOD` endpoint, where the TLS versions and groups agreed, and one where neither tool could complete a TLS handshake. Every `no`, and every RECONFIGURE and UPGRADE path, has been exercised only against test servers built on Go's own TLS stack and on zcrypto. How other TLS stacks answer an offer they don't support hasn't been checked, so results against them are less well validated. Confirm a surprising verdict with a second tool.
 - **Old equipment may be misreported.** A server that accepts only finite-field DHE cipher suites shows as `NOT_ASSESSED`, `handshake failed`, where `UPGRADE` would be right. See [Known limitations](#known-limitations).
@@ -139,6 +140,8 @@ Targets come from the command line, from `-f FILE`, or from standard input with 
 - **Names found by enumeration** are probed only if they resolve inside your scope: the `--scope` ranges, plus any addresses and ranges you gave as targets. Otherwise they're listed as `skipped_out_of_scope`, without being contacted.
 - **`--include-out-of-scope`** probes them anyway. Use it only when you're authorised for everything the domain might point at. Even then, a found name that points at a loopback, private, link-local, CGNAT or other special-purpose address (reserved, documentation and benchmarking ranges, and NAT64 or 6to4 forms of any of these) is skipped unless `--scope` covers that address: such an address would lead to your own machine or network, not to the name's owner.
 
+`--scope` is also the first defence against a DNS filter: a found name that a filter points at its block page resolves outside your ranges, so it is skipped as out of scope and never contacted. Names you typed, and enumerated names with `--include-out-of-scope`, have no such defence; the checks in [How it works](#how-it-works) cover them.
+
 `pqsweep` refuses to enumerate a domain until you give either `--scope` or `--include-out-of-scope`. It prints a reminder whenever enumeration runs.
 
 ## Output
@@ -149,7 +152,7 @@ By default you get a colour table on a terminal and JSON Lines when the output i
 
 While it runs on a terminal, `pqsweep` shows:
 - **a progress bar** on the bottom line: percentage done, elapsed time and a rough estimate of the time left;
-- **running totals** above it;
+- **running totals** above it, including how many results are held back while their address's group is decided (see [How it works](#how-it-works));
 - **the latest GOOD, RECONFIGURE and UPGRADE results** above those, scrolling up from the bottom.
 
 Before probing, a spinner says what it's doing: enumerating, resolving or prescanning. When the scan ends, the view is cleared and the sorted table is printed.
@@ -164,6 +167,7 @@ It's written only to standard error on a terminal. It's off with `--no-progress`
 - Piped output gets JSON Lines, so to page the table use `pqsweep … --format table --colour always | less -R`.
 - When a domain is enumerated, endpoints found by enumeration that couldn't be assessed (NXDOMAIN, out of scope, closed and so on) are left out of the table. They're still counted in the summary and listed in the CSV and JSON Lines. `--show-unassessed` shows them in the table too.
 - After `--quick`, the summary says so.
+- For each address and port where at least 10 names got one certificate that covers none of them, a line under the summary says how many, whether they were marked `intercepted` or kept their verdicts (inside `--scope`), and which filter's block page it is when the certificate or address is a known one.
 - With `--openssl`, a line under the summary counts how the cross-checks of assessed endpoints went: how many agree, disagree, were sent a different server certificate, or failed.
 
 ### CSV
@@ -182,7 +186,7 @@ tier_rank, tier, host, port, ip, reason, error, sni, classification, default_gro
 max_version, legacy_tls, tls13, tls12, tls11, tls10,
 X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM512, MLKEM768, MLKEM1024,
 classical_accepted, large_clienthello_intolerance, mtls_required,
-status, scope, source, cname_chain, scanned_at
+status, scope, source, cname_chain, resolver, covers_name, scanned_at
 ```
 
 With `--openssl`, and only with `--openssl`, two more columns follow `scanned_at`: `openssl_result` and `openssl_detail`. Without it, the columns are exactly those above.
@@ -208,18 +212,20 @@ What the columns mean (the JSON Lines fields of the same names mean the same):
 | `classical_accepted` | Whether a handshake without any PQ group is accepted |
 | `large_clienthello_intolerance` | Whether the path drops the larger handshake that PQ key exchange needs |
 | `mtls_required` | Whether the server requires a client certificate |
-| `status` | How probing ended: `ok`, or why not (`closed`, `timeout`, `no_tls`, `handshake_failed`, `nxdomain`, `dns_error`, `skipped_out_of_scope`, `error`) |
+| `status` | How probing ended: `ok`, or why not (`closed`, `timeout`, `no_tls`, `handshake_failed`, `nxdomain`, `dns_error`, `intercepted`, `skipped_out_of_scope`, `error`) |
 | `scope` | `in` (inside `--scope` or an address target), `asserted` (a name you typed), `out`, or `unknown` (a found name that didn't resolve) |
 | `source` | Where the endpoint came from: `input` (you), `subfinder` or `dnsx` (enumeration) |
 | `cname_chain` | The canonical name the host name resolved through, if any |
+| `resolver` | The resolver whose answer was probed: `system`, an address from `--resolvers`, or `verify-dns` and its address; empty for address targets (see `dns.resolver`) |
+| `covers_name` | Whether the certificate covers the name sent as SNI: `yes` or `no`; empty without SNI or without a certificate (see `cert.covers_name`) |
 | `scanned_at` | When the endpoint was probed |
 | `openssl_result` | Only with `--openssl`: the cross-check's outcome, `agrees`, `disagrees`, `different_cert` or `failed` (see `openssl_chain.result`); empty if it didn't run because the endpoint's probes didn't complete |
 | `openssl_detail` | Only with `--openssl`: the chain openssl was sent, in order, as each certificate's subject and key, then the issuer of the last one; or why the cross-check failed |
 
 ### JSON Lines
 
-One complete record per endpoint, streamed as results arrive:
-- `"schema": "pqsweep/2"` identifies the format. `pqsweep/2` added `openssl_chain`; nothing else changed from `pqsweep/1`.
+One complete record per endpoint, streamed as results arrive. A record that could turn out to be in a suspect shared-certificate group is held back until its address's group is decided, so no record is ever written with a verdict and then changed (see [How it works](#how-it-works)).
+- `"schema": "pqsweep/2"` identifies the format. `pqsweep/2` added `openssl_chain`, `dns`, `cert.issuer_cn`, `cert.sha256` and `cert.covers_name`, and the status `intercepted`; nothing else changed from `pqsweep/1`.
 - `assessment.tier` is the verdict, and `assessment.reason` the text the table shows after it, notes included. The ECDSA P-256 findings are notes in `assessment.reason`, not fields of their own; the server key's algorithm is also in `cert.public_key_alg`.
 - Every yes/no field is `yes`, `no`, `not_tested` or `inconclusive`, never a bare boolean, so "didn't test" can't be misread as "no".
 - A probe that timed out, or whose connection was closed with no TLS alert, is `inconclusive`, never `no`: something on the path may have closed it. `error` then names those probes and the cause, even when `status` is `ok`.
@@ -236,8 +242,11 @@ The fields, in the order they are written. Every record has every key; a value t
 | `ip` | The address probed; empty when the name didn't resolve |
 | `port` | The port probed |
 | `cname_chain` | The canonical name the host name resolved through, if any |
+| `dns` | Where the address came from; `null` for address targets |
+| `dns.resolver` | The resolver whose answer was probed: `system`, an address from `--resolvers` (each name is asked of one, and of the next only after a DNS error), or `verify-dns` and its address |
+| `dns.configured_answer` | With `--verify-dns`, when the second resolver's answer replaced it: what the configured resolver answered, as a list of addresses (or `[]` for no address). `null` otherwise |
 | `scope` | `in` (inside `--scope` or an address target), `asserted` (a name you typed), `out`, or `unknown` (a found name that didn't resolve) |
-| `status` | How probing ended: `ok`, or why not (`closed`, `timeout`, `no_tls`, `handshake_failed`, `nxdomain`, `dns_error`, `skipped_out_of_scope`, `error`) |
+| `status` | How probing ended: `ok`, or why not (`closed`, `timeout`, `no_tls`, `handshake_failed`, `nxdomain`, `dns_error`, `intercepted`, `skipped_out_of_scope`, `error`) |
 | `error` | The failure, when `status` isn't `ok`. With `ok` it is `null`, or names the probes that were inconclusive, and why |
 | `tls` | TLS version support |
 | `tls.max_version` | The highest TLS version accepted, such as `1.3`; `null` if none was |
@@ -258,6 +267,9 @@ The fields, in the order they are written. Every record has every key; a value t
 | `cert.not_after` | When it expires |
 | `cert.public_key_alg` | Its public key algorithm, such as `ECDSA-P256` |
 | `cert.signature_alg` | The algorithm it was signed with, such as `ECDSA-SHA256` |
+| `cert.issuer_cn` | Its issuer's common name |
+| `cert.sha256` | Its SHA-256 fingerprint, in hex |
+| `cert.covers_name` | Whether it covers the name sent as SNI (`yes` or `no`), by its subject alternative names, or by its common name only if it has none; a wildcard covers one label. `null` when no SNI was sent |
 | `assessment` | The verdict (see [Verdicts](#verdicts)) |
 | `assessment.classification` | The fact behind the verdict; `null` when none applies |
 | `assessment.tier` | The verdict: `GOOD`, `RECONFIGURE`, `UPGRADE` or `NOT_ASSESSED` |
@@ -283,21 +295,22 @@ The fields, in the order they are written. Every record has every key; a value t
 | `tool.version` | Its version |
 | `tool.go` | The Go version it was built with |
 
-`error`, `fqdn`, `sni`, `cname_chain`, `cert.subject_cn`, `cert.sans` and the text in `openssl_chain` can carry text from a server, from DNS or from an external tool. Control characters, invisible and bidirectional Unicode characters and invalid UTF-8 in them are written as visible escapes such as `\x1b` and `\u{202E}`, never raw, in every output.
+`error`, `fqdn`, `sni`, `cname_chain`, `cert.subject_cn`, `cert.issuer_cn`, `cert.sans` and the text in `openssl_chain` can carry text from a server, from DNS or from an external tool. Control characters, invisible and bidirectional Unicode characters and invalid UTF-8 in them are written as visible escapes such as `\x1b` and `\u{202E}`, never raw, in every output.
 
 <details>
-<summary>Example record (from the loopback demo, run with <code>-delay 0</code>)</summary>
+<summary>Example record (from the loopback demo, run with <code>-delay 0</code>, on a development build)</summary>
 
 ```json
 {
   "schema": "pqsweep/2",
-  "inputs": ["127.0.0.1:62938"],
+  "inputs": ["127.0.0.1:37575"],
   "source": "input",
   "fqdn": null,
   "sni": null,
   "ip": "127.0.0.1",
-  "port": 62938,
+  "port": 37575,
   "cname_chain": [],
+  "dns": null,
   "scope": "in",
   "status": "ok",
   "error": null,
@@ -321,9 +334,12 @@ The fields, in the order they are written. Every record has every key; a value t
   "cert": {
     "subject_cn": "demo.test",
     "sans": ["demo.test"],
-    "not_after": "2026-12-06T13:31:41Z",
+    "not_after": "2026-12-09T02:52:00Z",
     "public_key_alg": "ECDSA-P384",
-    "signature_alg": "ECDSA-SHA384"
+    "signature_alg": "ECDSA-SHA384",
+    "issuer_cn": "demo.test",
+    "sha256": "f0179d017c7172d89a83a0b391fea54b616c4a1855bb8982cd7f5cbed201e97d",
+    "covers_name": null
   },
   "assessment": {
     "classification": "PQ_PREFERRED",
@@ -333,9 +349,9 @@ The fields, in the order they are written. Every record has every key; a value t
   },
   "openssl_chain": null,
   "probes": 9,
-  "duration_ms": 85,
-  "scanned_at": "2026-12-06T00:31:43.470944+11:00",
-  "tool": {"version": "v0.1.2", "go": "go1.27.4"}
+  "duration_ms": 40,
+  "scanned_at": "2026-12-08T02:52:01.668341658Z",
+  "tool": {"version": "v0.0.0-20261208025115-908ece458a58+dirty", "go": "go1.27.4"}
 }
 ```
 
@@ -379,6 +395,7 @@ pqsweep --openssl -f targets.txt | jq -r 'select(.openssl_chain.certs != null) |
 | `--active` | | Also brute-force subdomains with dnsx (needs `--wordlist`) |
 | `--wordlist FILE` | | Wordlist for `--active` |
 | `--resolvers FILE` | system | DNS resolvers to use instead of the system's, for pqsweep's own lookups and for dnsx |
+| `--verify-dns RESOLVER` | | Off by default. Ask a second resolver (`IP` or `IP:port`, plain DNS) about the names whose answer looks like a filter's block page or a made-up answer, and only those, at most 10 a second; probe what it answers instead. Those names are sent to it, including names you typed. Use a resolver that doesn't filter: some public ones do (Quad9's default service answers NXDOMAIN for names it blocks) |
 | `--ipv6` | | Also resolve and probe IPv6 (AAAA) addresses of names |
 | `--all-ips` | | Probe every resolved address, not just the first of each family |
 | `--max-hosts N` | `65536` | Refuse to probe more than N endpoints (addresses × ports, names included) |
@@ -414,7 +431,7 @@ pqsweep --openssl -f targets.txt | jq -r 'select(.openssl_chain.certs != null) |
 | `--sort ORDER` | `best` | Table and CSV order: `best` or `worst` first |
 | `--show-unassessed` | | When enumerating, also show endpoints that couldn't be assessed in the table |
 | `--colour MODE` | `auto` | `auto`, `always` or `never`; `NO_COLOR` is respected. `--color` works too |
-| `--fail-on CONDITIONS` | | Exit 2 if any endpoint meets one of these, comma-separated: `amber` or `reconfigure` (RECONFIGURE or worse), `red` or `upgrade` (UPGRADE), `legacy` (TLS 1.0/1.1 enabled), `p256-ca` (the certificate chain has, or for its root looks to have, an ECDSA P-256 CA key, which Chrome plans to distrust). A condition is never met by an endpoint that couldn't be assessed, or by an inconclusive check |
+| `--fail-on CONDITIONS` | | Exit 2 if any endpoint meets one of these, comma-separated: `amber` or `reconfigure` (RECONFIGURE or worse), `red` or `upgrade` (UPGRADE), `legacy` (TLS 1.0/1.1 enabled), `p256-ca` (the certificate chain has, or for its root looks to have, an ECDSA P-256 CA key, which Chrome plans to distrust), `intercepted` (the DNS answer for a name looks like a filter's block page or a made-up answer, so it wasn't assessed; with `--verify-dns`, only names the second resolver didn't clear). Apart from `intercepted`, a condition is never met by an endpoint that couldn't be assessed, or by an inconclusive check |
 | `--no-progress` | | Don't show the progress bar and running results |
 | `-q`, `--quiet` | | Only report errors on standard error |
 | `-v`, `--verbose` | | Explain each endpoint that couldn't be assessed (not with `-q`) |
@@ -431,7 +448,7 @@ pqsweep --openssl -f targets.txt | jq -r 'select(.openssl_chain.certs != null) |
 | 4 | No endpoint could be assessed (all NOT_ASSESSED) |
 | 130 | Stopped at once by a second Ctrl-C (the shell's status for a process killed by SIGINT). The table and the CSV are not written; JSON Lines already written are kept. |
 
-`--fail-on` tests what was found, not what was proved absent. A condition is never met by an endpoint that couldn't be assessed (`NOT_ASSESSED`: unreachable, handshake failed, PQ probes inconclusive), and `legacy` is met only by `legacy_tls: yes`, not by `inconclusive` or `not_tested`. `p256-ca` is met by any of the four CA notes (see [What a result tells you](#what-a-result-does-and-doesnt-tell-you)), including the "may" and "inferred" ones, but not by the server-key note. So status 0 means "nothing that was assessed met a condition", not "every endpoint passed". Status 4 covers only the case where nothing at all could be assessed. For a strict gate, also check the summary line, or count `NOT_ASSESSED` rows in the CSV or JSON Lines.
+`--fail-on` tests what was found, not what was proved absent. A condition is never met by an endpoint that couldn't be assessed (`NOT_ASSESSED`: unreachable, handshake failed, PQ probes inconclusive), and `legacy` is met only by `legacy_tls: yes`, not by `inconclusive` or `not_tested`. `intercepted` is the one condition met by `NOT_ASSESSED` endpoints: those whose status is `intercepted`. `p256-ca` is met by any of the four CA notes (see [What a result tells you](#what-a-result-does-and-doesnt-tell-you)), including the "may" and "inferred" ones, but not by the server-key note. So status 0 means "nothing that was assessed met a condition", not "every endpoint passed". Status 4 covers only the case where nothing at all could be assessed. For a strict gate, also check the summary line, or count `NOT_ASSESSED` rows in the CSV or JSON Lines.
 
 On Ctrl-C, `pqsweep` says what it's doing, stops starting new probes, lets running ones finish within `--timeout`, writes everything it has, and exits 3. Press Ctrl-C again to stop at once: that discards the table and the CSV, which are only written at the end, keeps the JSON Lines already written, and exits with status 130. A closed terminal or dropped SSH session (SIGHUP), SIGTERM and SIGQUIT are handled the same way, and any subfinder, dnsx, naabu or openssl that is running is stopped with it. An `--openssl` cross-check is stopped at once, not after the grace period, and none is started after Ctrl-C; the endpoint's own result stands, and its cross-check is recorded as failed (`interrupted`).
 
@@ -454,6 +471,13 @@ The probes for one endpoint run one at a time by default (`--parallel-probes N` 
 `--quick` skips every probe that can't change the verdict.
 
 No application data is sent. Certificates are recorded, not validated.
+
+**DNS-filter block pages.** A filtering resolver (FortiGuard DNS filtering, for example) can answer for every name it blocks with the address of its own block page. Probed, that page gets a verdict like any server, and each blocked name would be reported with it. `pqsweep` looks for this in three ways, and marks the names it finds `intercepted`, `NOT_ASSESSED`, with a reason saying why:
+- **A shared certificate that covers none of them.** For each address and port where at least 10 names are planned, the records of names whose certificate doesn't cover them are held back until every name planned there is in. If at least 10 distinct names got one certificate (by SHA-256 fingerprint) that covers none of them, and no name there got that certificate and is covered by it, those names are `intercepted`. Inside `--scope` they keep their verdicts, with a note, because the device is your own; the table still gets its summary line. A shared CDN address doesn't trigger it, because its certificates cover each name. Names are resolved before anything is probed, so the count planned at each address is known in advance, and only records that could be in such a group wait.
+- **Known block pages.** A certificate that doesn't cover the name and has the FortiGuard block page's common name (`Fortiguard SDNS Blocked Page`), or an answer that is the FortiGuard block-page address (`208.91.112.55`) or one of the Cisco Umbrella block-page addresses (`146.112.61.104`–`108` and `110`), marks even a single name, inside `--scope` too. A name answered with a known block-page address isn't probed. Sources: Fortinet's FortiOS 7.2.0 Administration Guide (DNS filter), and Cisco Umbrella's knowledge-base list of block-page addresses. Other filters' signatures aren't known to `pqsweep`.
+- **A made-up name.** Before probing, `pqsweep` looks up one made-up name that can't exist (20 random letters as a top-level domain), and one under each domain it enumerates. If the resolver answers the first, it answers names that don't exist, and names resolving to that answer are `intercepted` and not probed, unless the answer is inside `--scope`. Under an enumerated domain, an answer means the domain has wildcard DNS: names found only by dnsx (`--active`) that resolve only there are dropped, with a warning, because they may not exist.
+
+With `--verify-dns`, the names marked `intercepted` are asked of the second resolver. If it says no such name, the record becomes `nxdomain`; if it gives an address that isn't the suspect one, that address is probed and `dns.resolver` says so; if it gives the same address, or none, the name stays `intercepted`, and the reason says what it answered.
 
 **The ECDSA P-256 check** needs no extra handshakes. It uses the served chain from the same handshake as the recorded certificate. Starting at the server certificate, it finds each issuer among the certificates sent, by name and by checking the signature, so certificates sent out of order are put in order and ones that aren't on the path are ignored. It reads each CA's key directly. The one key not sent, usually the root's, is inferred from the signature it made on the topmost certificate sent:
 - an RSA or Ed25519 signature isn't P-256;
@@ -512,6 +536,7 @@ A large sweep spreads across many addresses, so `--per-host` and `--parallel-pro
 - **Exotic groups:** a TLS 1.3 server offering only groups Go lacks (for example FFDHE or Brainpool) may be under-reported.
 - **Not covered:** STARTTLS, QUIC, DTLS and SSLv2. SSLv3 is `not_tested`.
 - **CNAMEs:** only the final canonical name is recorded, not each CNAME hop.
+- **DNS substitution that isn't detected:** a filter `pqsweep` has no signature for, sending fewer than 10 names to one address, or sending names where a scan inside `--scope` keeps verdicts, isn't detected. Nor is TLS inspection or any other interception on the network path that serves a certificate covering each name: the checks rest on whether the certificate covers the name, so such a device's verdict is reported as the endpoint's.
 - **DHE-only servers aren't detected:** no probe offers finite-field DHE cipher suites (`TLS_DHE_…`). A TLS 1.2-or-older server that accepts nothing else is reported as `NOT_ASSESSED`, `handshake failed: received TLS alert: …`, where `UPGRADE` would be the right verdict. Its record shows every TLS version as `no`, which there means "no handshake in common with pqsweep's probes", not "the server doesn't speak it". If old equipment shows up as `handshake failed`, check it with another tool such as `testssl.sh`.
 - **Less-tested paths:** `MLKEM512`, `MLKEM768` and the retried TLS 1.2, 1.1 and 1.0 checks use zcrypto rather than Go's own TLS stack. These paths have had less interoperability testing, so a surprising result there is worth a second check.
 

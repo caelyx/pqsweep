@@ -75,7 +75,7 @@
     "classification": "PQ_PREFERRED",
     "tier": "GOOD",
     "tier_rank": 1,
-    "reason": "PQ preferred (X25519MLKEM768); classical also accepted"
+    "reason": "PQ preferred (X25519MLKEM768); classical also accepted · address from 192.0.2.53:53 via --verify-dns (the configured resolver answered 208.91.112.55)"
   },
   "openssl_chain": null,
   "probes": 9,
