@@ -586,6 +586,13 @@ func (s *session) observeLocked(o outcome) {
 	}
 	if o.accepted() && s.r.Cert == nil && len(o.certs) > 0 {
 		c := certInfo(o.certs[0])
+		if s.ep.SNI != "" { // with no name sent, coverage doesn't apply
+			covers := model.No
+			if coversName(o.certs[0], s.ep.SNI) {
+				covers = model.Yes
+			}
+			c.CoversName = &covers
+		}
 		s.r.Cert = &c
 		s.r.CertKeys = certKeys(o.certs) // the same handshake's chain
 	}

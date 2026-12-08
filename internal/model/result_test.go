@@ -157,9 +157,9 @@ func verifiedResult() Result {
 
 func TestResultJSONMatchesGolden(t *testing.T) {
 	cases := map[string]Result{
-		"result_ok.golden.json":      okResult(),
-		"result_timeout.golden.json": timeoutResult(),
-		"result_openssl.golden.json": opensslResult(),
+		"result_ok.golden.json":          okResult(),
+		"result_timeout.golden.json":     timeoutResult(),
+		"result_openssl.golden.json":     opensslResult(),
 		"result_intercepted.golden.json": interceptedResult(),
 		"result_verified.golden.json":    verifiedResult(),
 	}
