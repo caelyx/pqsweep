@@ -186,10 +186,11 @@ tier_rank, tier, host, port, ip, reason, error, sni, classification, default_gro
 max_version, legacy_tls, tls13, tls12, tls11, tls10,
 X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM512, MLKEM768, MLKEM1024,
 classical_accepted, large_clienthello_intolerance, mtls_required,
-status, scope, source, cname_chain, resolver, covers_name, scanned_at
+status, scope, source, cname_chain, scanned_at,
+resolver, covers_name
 ```
 
-With `--openssl`, and only with `--openssl`, two more columns follow `scanned_at`: `openssl_result` and `openssl_detail`. Without it, the columns are exactly those above.
+Each column keeps the position it had in the release that added it, so a reader that uses positions keeps working: v0.1.0's columns end at `scanned_at`, and the ones added since follow it. With `--openssl`, and only with `--openssl`, two more columns follow the last of them: `openssl_result` and `openssl_detail`. Without it, the columns are exactly those above.
 
 Yes/no columns hold `yes`, `no`, `not_tested` or `inconclusive`. Fields `--quick` skipped are `not_tested`.
 
@@ -216,9 +217,9 @@ What the columns mean (the JSON Lines fields of the same names mean the same):
 | `scope` | `in` (inside `--scope` or an address target), `asserted` (a name you typed), `out`, or `unknown` (a found name that didn't resolve) |
 | `source` | Where the endpoint came from: `input` (you), `subfinder` or `dnsx` (enumeration) |
 | `cname_chain` | The canonical name the host name resolved through, if any |
+| `scanned_at` | When the endpoint was probed |
 | `resolver` | The resolver whose answer was probed: `system`, an address from `--resolvers`, or `verify-dns` and its address; empty for address targets (see `dns.resolver`) |
 | `covers_name` | Whether the certificate covers the name sent as SNI: `yes` or `no`; empty without SNI or without a certificate (see `cert.covers_name`) |
-| `scanned_at` | When the endpoint was probed |
 | `openssl_result` | Only with `--openssl`: the cross-check's outcome, `agrees`, `disagrees`, `different_cert` or `failed` (see `openssl_chain.result`); empty if it didn't run because the endpoint's probes didn't complete |
 | `openssl_detail` | Only with `--openssl`: the chain openssl was sent, in order, as each certificate's subject and key, then the issuer of the last one; or why the cross-check failed |
 

@@ -309,7 +309,6 @@ type csvWriter struct {
 type CSVOptions struct {
 	Order Order
 	// OpenSSL adds the --openssl cross-check's two columns at the end.
-	// Without it the columns are exactly those of earlier versions.
 	OpenSSL bool
 }
 
@@ -338,6 +337,10 @@ func opensslDetail(oc *model.OpenSSLChain) string {
 	return strings.Join(parts, " > ") + "; top issuer: " + oc.Certs[len(oc.Certs)-1].Issuer
 }
 
+// csvHeader is the CSV's columns, without the --openssl ones. Each
+// column keeps the position it had when it was added, for readers that
+// use positions: v0.1.0's columns end at scanned_at, and newer ones follow
+// it.
 func csvHeader() []string {
 	h := []string{"tier_rank", "tier", "host", "port", "ip", "reason", "error", "sni", "classification", "default_group",
 		"max_version", "legacy_tls", "tls13", "tls12", "tls11", "tls10"}
@@ -345,7 +348,8 @@ func csvHeader() []string {
 		h = append(h, g.Name)
 	}
 	return append(h, "classical_accepted", "large_clienthello_intolerance", "mtls_required",
-		"status", "scope", "source", "cname_chain", "resolver", "covers_name", "scanned_at")
+		"status", "scope", "source", "cname_chain", "scanned_at",
+		"resolver", "covers_name")
 }
 
 func tri(t model.TriState) string {
@@ -380,8 +384,8 @@ func csvRow(r model.Result) []string {
 	}
 	return append(row,
 		tri(r.PQ.ClassicalAccepted), tri(r.Flags.LargeClientHelloIntolerance), tri(r.Flags.MTLSRequired),
-		string(r.Status), string(r.Scope), string(r.Source), strings.Join(r.CNAMEChain, ";"),
-		resolver(r), coversName(r), r.ScannedAt.Format(time.RFC3339))
+		string(r.Status), string(r.Scope), string(r.Source), strings.Join(r.CNAMEChain, ";"), r.ScannedAt.Format(time.RFC3339),
+		resolver(r), coversName(r))
 }
 
 // resolver is the resolver cell: who answered the name; empty for an

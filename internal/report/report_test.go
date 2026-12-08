@@ -258,6 +258,32 @@ func TestCSVMatchesGolden(t *testing.T) {
 	checkGolden(t, "report.csv.golden", buf.String())
 }
 
+// v010CSVHeader is v0.1.0's CSV header. Readers that use column positions
+// rely on each of its columns keeping its place: new columns go after
+// scanned_at.
+var v010CSVHeader = []string{"tier_rank", "tier", "host", "port", "ip", "reason", "error", "sni", "classification", "default_group",
+	"max_version", "legacy_tls", "tls13", "tls12", "tls11", "tls10",
+	"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM512", "MLKEM768", "MLKEM1024",
+	"classical_accepted", "large_clienthello_intolerance", "mtls_required", "status", "scope", "source", "cname_chain", "scanned_at"}
+
+func TestCSVKeepsV010ColumnPositions(t *testing.T) {
+	var plain []string
+	for _, openssl := range []bool{false, true} {
+		var buf bytes.Buffer
+		writeAll(t, NewCSV(&buf, CSVOptions{OpenSSL: openssl}), nil, time.Second)
+		line, _, _ := strings.Cut(strings.TrimPrefix(buf.String(), "\xef\xbb\xbf"), "\r\n")
+		header := strings.Split(line, ",")
+		if len(header) < len(v010CSVHeader) || !slices.Equal(header[:len(v010CSVHeader)], v010CSVHeader) {
+			t.Errorf("OpenSSL %v: header %q doesn't begin with v0.1.0's %q", openssl, header, v010CSVHeader)
+		}
+		if !openssl {
+			plain = header
+		} else if !slices.Equal(header[:len(plain)], plain) {
+			t.Errorf("the --openssl header %q doesn't begin with the default one %q", header, plain)
+		}
+	}
+}
+
 func TestJSONLStreamsOneRecordPerLine(t *testing.T) {
 	var buf bytes.Buffer
 	w := NewJSONL(&buf)
