@@ -445,9 +445,11 @@ pqsweep --openssl -f targets.txt | jq -r 'select(.openssl_chain.certs != null) |
 | 0 | The scan completed |
 | 1 | Usage or configuration error, including a missing subfinder, dnsx, naabu or (with `--openssl`) openssl |
 | 2 | A `--fail-on` condition was met |
-| 3 | Interrupted, an output failed, or a fatal error. Partial results are still written; but a run that stops before probing starts (while enumerating, say) leaves existing `--jsonl` and `--csv` files as they were. Takes precedence over 2. |
+| 3 | Interrupted, an output failed, or a fatal error. Partial results are still written; but a run that stops before probing starts (while enumerating, say) leaves existing `--jsonl` and `--csv` files as they were. |
 | 4 | No endpoint could be assessed (all NOT_ASSESSED) |
 | 130 | Stopped at once by a second Ctrl-C (the shell's status for a process killed by SIGINT). The table and the CSV are not written; JSON Lines already written are kept. |
+
+When more than one applies, 3 takes precedence over 2, and 2 over 4. So with `--fail-on intercepted`, a run in which every endpoint was intercepted exits 2, not 4.
 
 `--fail-on` tests what was found, not what was proved absent. A condition is never met by an endpoint that couldn't be assessed (`NOT_ASSESSED`: unreachable, handshake failed, PQ probes inconclusive), and `legacy` is met only by `legacy_tls: yes`, not by `inconclusive` or `not_tested`. `intercepted` is the one condition met by `NOT_ASSESSED` endpoints: those whose status is `intercepted`. `p256-ca` is met by any of the four CA notes (see [What a result tells you](#what-a-result-does-and-doesnt-tell-you)), including the "may" and "inferred" ones, but not by the server-key note. So status 0 means "nothing that was assessed met a condition", not "every endpoint passed". Status 4 covers only the case where nothing at all could be assessed. For a strict gate, also check the summary line, or count `NOT_ASSESSED` rows in the CSV or JSON Lines.
 

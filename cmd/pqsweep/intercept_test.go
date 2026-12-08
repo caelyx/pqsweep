@@ -114,6 +114,24 @@ func TestAllInterceptedExitsNothingAssessed(t *testing.T) {
 	}
 }
 
+// --fail-on intercepted is met even when every endpoint was intercepted: a
+// met condition (2) takes precedence over nothing assessed (4).
+func TestAllInterceptedWithFailOnInterceptedExitsFailOn(t *testing.T) {
+	addr := certServer(t, "Portal", nil)
+	port := strings.Split(addr, ":")[1]
+	zone, names := filteredNames(t, pipeline.SuspectGroupMin)
+	dns := fakedns.Start(t, zone)
+	resolvers := writeFile(t, "resolvers.txt", dns.Addr+"\n", 0o600)
+	o := invoke(t, invocation{args: append([]string{"--resolvers", resolvers, "-p", port, "--fail-on", "intercepted"}, names...)})
+	if o.code != exitFailOn {
+		t.Fatalf("exit %d, want %d; stderr %s", o.code, exitFailOn, o.stderr)
+	}
+	// It still says nothing could be assessed.
+	if !strings.Contains(o.stderr, "no endpoint could be assessed") {
+		t.Errorf("stderr %q", o.stderr)
+	}
+}
+
 // The same group at an address inside --scope keeps its verdicts, with the
 // note.
 func TestSuspectGroupInsideScopeEndToEnd(t *testing.T) {

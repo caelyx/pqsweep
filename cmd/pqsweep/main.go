@@ -470,12 +470,16 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return exitAborted
 	case assessed == 0 && hidden > 0 && format == report.FormatTable:
 		log.Error("no endpoint could be assessed; use --show-unassessed (or -v) to see why for the ones the table leaves out")
-		return exitNothingAssessed
 	case assessed == 0:
 		log.Error("no endpoint could be assessed; the reason for each is in the output")
-		return exitNothingAssessed
+	}
+	// A met --fail-on condition comes before nothing assessed: every
+	// endpoint intercepted is what --fail-on intercepted is for.
+	switch {
 	case failed:
 		return exitFailOn
+	case assessed == 0:
+		return exitNothingAssessed
 	}
 	return exitOK
 }
