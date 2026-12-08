@@ -168,7 +168,7 @@ func TestOddServerNamesAreNotPassedToOpenSSL(t *testing.T) {
 	for _, name := range []string{
 		"-connect", "-servername", "--x", "a b", "a\nb", "a..b", ".a", "a.", "x\x00y", "exa\u00e9mple.com",
 		strings.Repeat("a", 64) + ".com", strings.Repeat("abc.", 64) + "com", "-a.example.com", "a.-b.com", "a-.com",
-		"a;rm -rf", "$(id)", "`id`",
+		"a;rm -rf", "$(id)", "`id`", "_dmarc.example.com", "a_b.example.com",
 	} {
 		f := printing(t, openSSLStyle(chain))
 		r := f.checker(Options{}).Check(context.Background(), withSNI(v4, name), ownRecord(chain))
@@ -183,7 +183,7 @@ func TestOddServerNamesAreNotPassedToOpenSSL(t *testing.T) {
 			t.Errorf("%q: probes = %d; nothing was connected, so want 3", name, r.Probes)
 		}
 	}
-	for _, name := range []string{"www.example.com", "a", "xn--bcher-kva.example", "_dmarc.example.com", "a-b.c-d.example", strings.Repeat("a", 63) + ".com"} {
+	for _, name := range []string{"www.example.com", "a", "xn--bcher-kva.example", "a-b.c-d.example", "A1.Example.COM", strings.Repeat("a", 63) + ".com"} {
 		f := printing(t, openSSLStyle(chain))
 		f.checker(Options{}).Check(context.Background(), withSNI(v4, name), ownRecord(chain))
 		if args := f.args(t); len(args) == 0 || args[len(args)-1] != name {
@@ -295,7 +295,8 @@ func TestFailures(t *testing.T) {
 	}{
 		{"non-zero exit", `echo 'CONNECTED(00000003)'; echo '40B7:error:0A000410:SSL routines::sslv3 alert handshake failure' >&2; exit 1`, "",
 			"openssl exited with status 1: 40B7:error:0A000410:SSL routines::sslv3 alert handshake failure"},
-		{"non-zero exit after printing a chain", `cat "$d/out"; echo boom >&2; exit 1`, openSSLStyle(chain), "openssl exited with status 1: boom"},
+		{"non-zero exit after printing unreadable output", `cat "$d/out"; echo boom >&2; exit 1`, "-----BEGIN CERTIFICATE-----\naGVsbG8=\n-----END CERTIFICATE-----\n",
+			"openssl exited with status 1: boom"},
 		{"no certificates", `echo 'CONNECTED(00000003)'; echo '---'; echo 'no peer certificate available'`, "", "openssl's output had no certificates"},
 		{"malformed PEM", `cat "$d/out"`, badBase64, "openssl's output had no certificates"},
 		{"a block that isn't a certificate", `cat "$d/out"`, notACert, "openssl printed a certificate that couldn't be parsed"},
@@ -327,6 +328,20 @@ func deref(p *string) string {
 		return "<nil>"
 	}
 	return *p
+}
+
+// openssl exits with an error when the server refuses the rest of the
+// handshake (it wants a client certificate, say), but by then it has
+// printed the chain it was sent: that chain is cross-checked.
+func TestAChainPrintedBeforeAFailedExitCounts(t *testing.T) {
+	chain := parsed(t, fx.ChainCert(t, elliptic.P256(), elliptic.P384()))
+	for name, out := range map[string]string{"OpenSSL": openSSLStyle(chain), "LibreSSL": libreSSLStyle(chain)} {
+		r := newFake(t, `cat "$d/out"; echo 'alert certificate required' >&2; exit 1`, out).checker(Options{}).
+			Check(context.Background(), v4, ownRecord(chain))
+		if oc := r.OpenSSLChain; oc.Result != model.OpenSSLAgrees || oc.Error != nil || len(oc.Certs) != 2 {
+			t.Errorf("%s: result %s (%s), %d certificates", name, oc.Result, deref(oc.Error), len(oc.Certs))
+		}
+	}
 }
 
 // A hang is bounded: openssl, and any child holding its output open, is
@@ -455,6 +470,16 @@ func TestCancellation(t *testing.T) {
 			t.Errorf("got %+v, status %s", oc, r.Status)
 		}
 	})
+	t.Run("before it starts", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		f := printing(t, openSSLStyle(chain))
+		own := ownRecord(chain)
+		r := f.checker(Options{}).Check(ctx, v4, own)
+		if f.args(t) != nil || deref(r.OpenSSLChain.Error) != "interrupted" || r.Probes != own.Probes {
+			t.Errorf("args %q, result %+v, probes %d; want openssl not run and nothing counted", f.args(t), r.OpenSSLChain, r.Probes)
+		}
+	})
 	t.Run("while waiting for its turn", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -520,6 +545,13 @@ func TestFind(t *testing.T) {
 		t.Setenv("PATH", versionOK.dir)
 		tool, err := Find(context.Background(), []string{missing, "openssl"})
 		if err != nil || tool.Path != versionOK.path {
+			t.Errorf("Find = %+v, %v", tool, err)
+		}
+	})
+	t.Run("an empty version", func(t *testing.T) {
+		f := newFake(t, `exit 0`, "")
+		tool, err := Find(context.Background(), []string{f.path})
+		if err != nil || tool.Version != "unknown version" {
 			t.Errorf("Find = %+v, %v", tool, err)
 		}
 	})

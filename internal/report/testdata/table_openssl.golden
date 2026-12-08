@@ -9,5 +9,5 @@ old.example.com       NOT_ASSESSED timeout: no TCP connection
 
 Summary: 1 GOOD · 2 RECONFIGURE · 3 UPGRADE · 1 NOT_ASSESSED (1 timeout)   (7 endpoints, 41 s)
 1 endpoint has an ECDSA P-256 CA key in its certificate chain (Chrome distrust planned 15 Mar 2027)
-openssl cross-check of the served chains (OpenSSL 3.0.13 30 Jan 2024): 3 agree · 1 disagrees · 1 was sent a different server certificate · 1 failed (details: openssl_chain in JSON Lines; openssl_result and openssl_detail in the CSV)
+openssl cross-check of the served chains, using OpenSSL 3.0.13 30 Jan 2024: 3 agree · 1 disagrees · 1 was sent a different server certificate · 1 failed (details: openssl_chain in JSON Lines; openssl_result and openssl_detail in the CSV)
 pqsweep assesses TLS key exchange only. Certificates are checked only for ECDSA P-256 keys (Chrome's planned 2027 CA distrust); signatures, data at rest and other protocols are not assessed.

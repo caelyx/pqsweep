@@ -128,7 +128,7 @@ func TestOpenSSLFlagCrossChecksEachAssessedEndpoint(t *testing.T) {
 	}
 	for _, want := range []string{
 		"openssl cross-check: openssl was sent a different server certificate (ECDSA-P384), so it can't confirm this chain",
-		"openssl cross-check of the served chains (OpenSSL 9.9.9 (fake)): 0 agree · 0 disagree · 1 was sent a different server certificate · 0 failed",
+		"openssl cross-check of the served chains, using OpenSSL 9.9.9 (fake): 0 agree · 0 disagree · 1 was sent a different server certificate · 0 failed",
 	} {
 		if !strings.Contains(o.stdout, want) {
 			t.Errorf("table lacks %q:\n%s", want, o.stdout)
@@ -222,4 +222,24 @@ func closedPort(t *testing.T) string {
 	addr := ln.Addr().String()
 	ln.Close()
 	return addr
+}
+
+// The CSV columns and the summary line follow the flag, whatever openssl
+// says its version is.
+func TestOpenSSLOutputsFollowTheFlagNotTheVersionText(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "openssl")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	withCandidates(t, []string{bin})
+	addr := tlsServer(t, &tls.Config{})
+	o := invoke(t, invocation{args: []string{"--openssl", "--format", "csv", addr}})
+	if head, _, _ := strings.Cut(o.stdout, "\r\n"); !strings.HasSuffix(head, ",openssl_result,openssl_detail") {
+		t.Errorf("CSV header = %q", head)
+	}
+	o = invoke(t, invocation{args: []string{"--openssl", "--format", "table", addr}})
+	if !strings.Contains(o.stdout, "using unknown version: ") {
+		t.Errorf("table lacks the cross-check line:\n%s", o.stdout)
+	}
 }

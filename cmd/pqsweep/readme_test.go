@@ -223,10 +223,10 @@ func TestReadmeExplainsTheP256Check(t *testing.T) {
 func TestReadmeExplainsTheOpenSSLCrossCheck(t *testing.T) {
 	for heading, wants := range map[string][]string{
 		"What a result does and doesn't tell you": {"`--openssl`", `what was served`, `(?i)doesn't .*root store`, `path Chrome would build`, `inferred`, `never changes the verdict`},
-		"Install":                      {"`/opt/homebrew/bin/openssl`", "`/usr/local/bin/openssl`", "`/usr/bin/openssl`", `LibreSSL`, "`PATH`"},
-		"How it works":                 {"`-showcerts`", "`-host`", "`-port`", "`-servername`", `LibreSSL`, `certKeys|same code`, `/dev/null|empty standard input`},
-		"Known limitations":            {"`--openssl`", `different server certificate`, `LibreSSL`, `security level`},
-		"Exit status":                  {`openssl`},
+		"Install":                      {"`/opt/homebrew/bin/openssl`", "`/usr/local/bin/openssl`", "`/usr/bin/openssl`", `LibreSSL`, "`PATH`", `-q`},
+		"How it works":                 {"`-showcerts`", "`-host`", "`-port`", "`-servername`", `LibreSSL`, `certKeys|same code`, `/dev/null|empty standard input`, `client certificate`, `no grace period`, `underscores`, `different CA certificates`},
+		"Known limitations":            {"`--openssl`", `different server certificate`, `LibreSSL`, `security level`, `PQ-only`, `Use -connect instead`},
+		"Exit status":                  {`naabu or openssl that is running is stopped`},
 		"Output":                       {"`openssl_chain`", "`openssl_result`", "`openssl_detail`", `agrees`, `disagrees`, `different_cert`, `failed`, `only with .--openssl.`},
 		"Performance and large sweeps": {"`--openssl`"},
 	} {

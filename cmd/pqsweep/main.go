@@ -253,7 +253,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if tty.stdout && tty.width != nil {
 		table.Width = tty.width()
 	}
-	outs, err := openOutputs(stdout, format, table, f.jsonl, f.csv)
+	outs, err := openOutputs(stdout, format, table, f.openssl, f.jsonl, f.csv)
 	if err != nil {
 		return usage(err)
 	}
@@ -699,7 +699,7 @@ type outputs struct {
 	err     error
 }
 
-func openOutputs(stdout io.Writer, format report.Format, topts report.TableOptions, jsonlPath, csvPath string) (*outputs, error) {
+func openOutputs(stdout io.Writer, format report.Format, topts report.TableOptions, opensslColumns bool, jsonlPath, csvPath string) (*outputs, error) {
 	o := &outputs{}
 	add := func(w report.Writer, name string) {
 		o.writers = append(o.writers, w)
@@ -710,7 +710,7 @@ func openOutputs(stdout io.Writer, format report.Format, topts report.TableOptio
 	case report.FormatTable:
 		add(report.NewTable(stdout, topts), "standard output")
 	case report.FormatCSV:
-		add(report.NewCSV(stdout, report.CSVOptions{Order: topts.Order, OpenSSL: topts.OpenSSL != ""}), "standard output")
+		add(report.NewCSV(stdout, report.CSVOptions{Order: topts.Order, OpenSSL: opensslColumns}), "standard output")
 	default:
 		add(report.NewJSONL(stdout), "standard output")
 	}
@@ -737,7 +737,7 @@ func openOutputs(stdout io.Writer, format report.Format, topts report.TableOptio
 		if err != nil {
 			return nil, err
 		}
-		add(report.NewCSV(fh, report.CSVOptions{Order: topts.Order, OpenSSL: topts.OpenSSL != ""}), "--csv "+csvPath)
+		add(report.NewCSV(fh, report.CSVOptions{Order: topts.Order, OpenSSL: opensslColumns}), "--csv "+csvPath)
 	}
 	return o, nil
 }

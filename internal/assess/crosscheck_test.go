@@ -114,7 +114,7 @@ func TestCrossCheckSummary(t *testing.T) {
 		assessed(agree, model.TierNotAssessed), // not assessed: not counted
 		{Status: model.StatusTimeout, Assessment: model.Assessment{Tier: model.TierNotAssessed}},
 	}
-	want := "openssl cross-check of the served chains (LibreSSL 3.3.6): 2 agree · 1 disagrees · 1 was sent a different server certificate · 1 failed (details: openssl_chain in JSON Lines; openssl_result and openssl_detail in the CSV)"
+	want := "openssl cross-check of the served chains, using LibreSSL 3.3.6: 2 agree · 1 disagrees · 1 was sent a different server certificate · 1 failed (details: openssl_chain in JSON Lines; openssl_result and openssl_detail in the CSV)"
 	if got := CrossCheckSummary("LibreSSL 3.3.6", rs); got != want {
 		t.Errorf("summary = %q\nwant      %q", got, want)
 	}

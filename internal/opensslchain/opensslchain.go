@@ -68,7 +68,11 @@ func Find(ctx context.Context, candidates []string) (Tool, error) {
 			return Tool{}, fmt.Errorf("--openssl: %s couldn't report its version: %s", bin, failure(ctx, err, versionTimeout))
 		}
 		first, _, _ := strings.Cut(strings.TrimSpace(string(stdout)), "\n")
-		return Tool{Path: bin, Version: extool.Sanitise(strings.TrimSpace(first), 120)}, nil
+		version := extool.Sanitise(strings.TrimSpace(first), 120)
+		if version == "" {
+			version = "unknown version"
+		}
+		return Tool{Path: bin, Version: version}, nil
 	}
 	return Tool{}, fmt.Errorf("--openssl: openssl isn't installed; looked for %s (the first of them on PATH, for a bare name)",
 		strings.Join(candidates, ", "))
@@ -133,6 +137,9 @@ func (c *Checker) Check(ctx context.Context, ep model.Endpoint, r model.Result) 
 	if err != nil {
 		return fail(err.Error())
 	}
+	if ctx.Err() != nil { // the run was interrupted: start nothing new
+		return fail("interrupted")
+	}
 	if c.o.Wait != nil {
 		if err := c.o.Wait(ctx); err != nil {
 			return fail("interrupted")
@@ -149,15 +156,22 @@ func (c *Checker) Check(ctx context.Context, ep model.Endpoint, r model.Result) 
 	defer cancel()
 	r.Probes++ // openssl connects (or tries to) from here on
 	stdout, err := run(runCtx, c.o.Tool.Path, c.o.MaxOutput, args...)
-	if err != nil {
+	var exited exitError
+	if err != nil && !errors.As(err, &exited) {
 		if ctx.Err() != nil {
 			return fail("interrupted")
 		}
 		return fail(failure(runCtx, err, c.deadline()))
 	}
-	chain, err := certificates(stdout)
-	if err != nil {
-		return fail(err.Error())
+	// openssl exits with an error when the server refuses the rest of the
+	// handshake, for example because it wants a client certificate. It
+	// has printed the chain it was sent by then, and that chain counts.
+	chain, perr := certificates(stdout)
+	switch {
+	case perr != nil && err != nil:
+		return fail(err.Error()) // the exit status says more
+	case perr != nil:
+		return fail(perr.Error())
 	}
 	compare(oc, r, chain)
 	r.DurationMS += time.Since(start).Milliseconds()
@@ -166,7 +180,9 @@ func (c *Checker) Check(ctx context.Context, ep model.Endpoint, r model.Result) 
 
 // arguments is openssl's command line for ep. The address goes in -host
 // and -port: LibreSSL's s_client splits -connect at its last colon and
-// doesn't accept the [addr]:port form OpenSSL needs for IPv6. Neither
+// doesn't accept the [addr]:port form OpenSSL needs for IPv6. (OpenSSL's
+// help says "Use -connect instead" for -host and -port, but 3.x still
+// accepts them; the real-openssl tests would show it if that changed.) Neither
 // sends SNI for an address unless -servername is given, which it is only
 // when pqsweep sent SNI, and only for a plain DNS name, so nothing
 // server- or DNS-supplied that starts with "-" can reach openssl as an
@@ -186,8 +202,10 @@ func arguments(ep model.Endpoint) ([]string, error) {
 }
 
 // validDNSName reports whether s is a plain host name: dot-separated
-// labels of 1 to 63 letters, digits, hyphens and underscores, not
-// starting or ending with a hyphen, 253 characters at most.
+// labels of 1 to 63 letters, digits and hyphens, not starting or ending
+// with a hyphen, 253 characters at most. Underscores are refused as
+// LibreSSL refuses them in SNI: s_client would then stop before
+// connecting.
 func validDNSName(s string) bool {
 	if len(s) == 0 || len(s) > 253 {
 		return false
@@ -198,7 +216,7 @@ func validDNSName(s string) bool {
 		}
 		for i := 0; i < len(label); i++ {
 			b := label[i]
-			if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_') {
+			if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-') {
 				return false
 			}
 		}
@@ -245,8 +263,9 @@ func (e exitError) Error() string {
 
 // run runs bin with args, no shell and an empty standard input (so
 // s_client ends once the handshake is done), and returns its standard
-// output. It reads at most max bytes of it: past that, the tool is killed
-// and run fails. Cancelling ctx kills the tool's whole process group.
+// output, also with an exitError when the tool exited unsuccessfully. It
+// reads at most max bytes of it: past that, the tool is killed and run
+// fails. Cancelling ctx kills the tool's whole process group.
 func run(ctx context.Context, bin string, max int, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -272,7 +291,7 @@ func run(ctx context.Context, bin string, max int, args ...string) ([]byte, erro
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ctx.Err() == nil {
-			return nil, exitError{ee, stderr.String()}
+			return stdout.bytes(), exitError{ee, stderr.String()}
 		}
 		return nil, err
 	}

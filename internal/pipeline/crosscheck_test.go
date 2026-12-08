@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -98,13 +99,18 @@ func TestRunCrossCheckHoldsTheEndpointsAdmission(t *testing.T) {
 	}
 }
 
-// An interrupt while the cross-check runs stops it, but never undoes the
-// completed probe: a GOOD endpoint stays GOOD, not NOT_ASSESSED.
+// Ctrl-C stops a running cross-check at once (it is an extra, not a
+// probe, so it gets no grace period), and its context is already done for
+// a probe that completes during the grace period, so no new openssl
+// starts. Neither undoes the completed probe: a GOOD endpoint stays GOOD.
 func TestRunInterruptDuringCrossCheckKeepsTheVerdict(t *testing.T) {
 	started := make(chan struct{})
+	var stoppedAfter time.Duration
 	check := func(ctx context.Context, _ model.Endpoint, r model.Result) model.Result {
+		begin := time.Now()
 		close(started)
-		<-ctx.Done() // cancelled when the grace period ends
+		<-ctx.Done()
+		stoppedAfter = time.Since(begin)
 		msg := "interrupted"
 		r.OpenSSLChain = &model.OpenSSLChain{Result: model.OpenSSLFailed, Error: &msg}
 		return r
@@ -112,9 +118,12 @@ func TestRunInterruptDuringCrossCheckKeepsTheVerdict(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { <-started; cancel() }()
 	out, interrupted := collect(t, ctx, jobsFor([]string{"10.0.0.1"}, 443), goodProber{},
-		Options{Grace: 50 * time.Millisecond, CrossCheck: check})
+		Options{Grace: 5 * time.Second, CrossCheck: check})
 	if !interrupted || len(out) != 1 {
 		t.Fatalf("interrupted %v, %d results", interrupted, len(out))
+	}
+	if stoppedAfter > time.Second {
+		t.Errorf("the cross-check was stopped %v after Ctrl-C; want at once, not after the grace period", stoppedAfter)
 	}
 	r := out[0]
 	if r.Status != model.StatusOK || r.Error != nil || r.Assessment.Tier != model.TierGood {
@@ -122,6 +131,53 @@ func TestRunInterruptDuringCrossCheckKeepsTheVerdict(t *testing.T) {
 	}
 	if r.OpenSSLChain == nil || r.OpenSSLChain.Result != model.OpenSSLFailed {
 		t.Errorf("cross-check = %+v; want it recorded as failed", r.OpenSSLChain)
+	}
+}
+
+// slowGood completes its probe only after the run has been interrupted.
+type slowGood struct {
+	goodProber
+	started chan struct{}
+}
+
+func (s slowGood) Probe(ctx context.Context, ep model.Endpoint) model.Result {
+	close(s.started)
+	time.Sleep(200 * time.Millisecond)
+	return s.goodProber.Probe(ctx, ep)
+}
+
+func TestRunCrossCheckOfAProbeFinishedAfterCtrlCSeesTheInterrupt(t *testing.T) {
+	p := slowGood{started: make(chan struct{})}
+	var ctxDone atomic.Bool
+	check := func(ctx context.Context, _ model.Endpoint, r model.Result) model.Result {
+		ctxDone.Store(ctx.Err() != nil)
+		return r
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-p.started; cancel() }()
+	out, _ := collect(t, ctx, jobsFor([]string{"10.0.0.1"}, 443), p, Options{Grace: 5 * time.Second, CrossCheck: check})
+	if len(out) != 1 || out[0].Status != model.StatusOK {
+		t.Fatalf("results %+v", out)
+	}
+	if !ctxDone.Load() {
+		t.Error("the cross-check's context wasn't done: openssl would start after Ctrl-C")
+	}
+}
+
+// A panic in the cross-check is its own failure: it doesn't take the
+// probe's result with it.
+func TestRunContainsACrossCheckPanic(t *testing.T) {
+	check := func(context.Context, model.Endpoint, model.Result) model.Result { panic("boom") }
+	out, _ := collect(t, context.Background(), jobsFor([]string{"10.0.0.1"}, 443), goodProber{}, Options{CrossCheck: check})
+	if len(out) != 1 {
+		t.Fatalf("%d results", len(out))
+	}
+	r := out[0]
+	if r.Status != model.StatusOK || r.Assessment.Tier != model.TierGood {
+		t.Errorf("status %s, tier %s; want ok, GOOD", r.Status, r.Assessment.Tier)
+	}
+	if oc := r.OpenSSLChain; oc == nil || oc.Result != model.OpenSSLFailed || oc.Error == nil || !strings.Contains(*oc.Error, "internal error: boom") {
+		t.Errorf("cross-check = %+v", oc)
 	}
 }
 

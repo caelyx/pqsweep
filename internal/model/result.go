@@ -260,7 +260,8 @@ const (
 	// its copy of the chain gives the same ECDSA P-256 findings.
 	OpenSSLAgrees OpenSSLResult = "agrees"
 	// OpenSSLDisagrees: the same server certificate, but different
-	// findings.
+	// findings. Both copies are parsed by the same code, so in practice
+	// this means openssl was sent different CA certificates.
 	OpenSSLDisagrees OpenSSLResult = "disagrees"
 	// OpenSSLDifferentCert: OpenSSL was served a different server
 	// certificate (or pqsweep recorded none), so its chain can neither

@@ -201,8 +201,10 @@ type Options struct {
 	// CrossCheck, if set, runs after each probe that completed (status
 	// ok) and wasn't cut short, while the endpoint still holds its
 	// --per-host admission, and returns the record with what it adds (the
-	// --openssl cross-check). An interrupt while it runs stops it, but
-	// never changes the probe's own status: that was already settled.
+	// --openssl cross-check). Its context is the run's: an interrupt
+	// stops it at once, without the probes' grace period, and a probe
+	// that completes during that period is given a context already done.
+	// Neither changes the probe's own status, nor does a panic in it.
 	CrossCheck func(ctx context.Context, ep model.Endpoint, r model.Result) model.Result
 }
 
@@ -302,7 +304,7 @@ func process(ctx, probeCtx context.Context, j Job, p probe.Prober, admission *Ho
 			defer release() // also when the probe panics
 			r = p.Probe(probeCtx, j.Endpoint)
 			if cut = probeCtx.Err() != nil; !cut && o.CrossCheck != nil && r.Status == model.StatusOK {
-				r = o.CrossCheck(probeCtx, j.Endpoint, r)
+				r = crossCheck(ctx, o.CrossCheck, j.Endpoint, r)
 			}
 		}()
 		if cut {
@@ -313,6 +315,19 @@ func process(ctx, probeCtx context.Context, j Job, p probe.Prober, admission *Ho
 		r = carryOver(r, j.Base)
 	}
 	return finalise(r, tool), true
+}
+
+// crossCheck runs check on r. A panic in it is the cross-check's own
+// failure, recorded as such: the probe's result stands.
+func crossCheck(ctx context.Context, check func(context.Context, model.Endpoint, model.Result) model.Result, ep model.Endpoint, r model.Result) (out model.Result) {
+	defer func() {
+		if v := recover(); v != nil {
+			msg := fmt.Sprintf("internal error: %v", v)
+			out = r
+			out.OpenSSLChain = &model.OpenSSLChain{Result: model.OpenSSLFailed, Error: &msg}
+		}
+	}()
+	return check(ctx, ep, r)
 }
 
 // finalise is the one place a record passes on its way out: text a peer,

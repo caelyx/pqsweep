@@ -157,7 +157,7 @@ func CrossCheckSummary(tool string, rs []model.Result) string {
 		}
 		return fmt.Sprintf("%d %s", n, many)
 	}
-	return "openssl cross-check of the served chains (" + tool + "): " + strings.Join([]string{
+	return "openssl cross-check of the served chains, using " + tool + ": " + strings.Join([]string{
 		verb(counts[model.OpenSSLAgrees], "agrees", "agree"),
 		verb(counts[model.OpenSSLDisagrees], "disagrees", "disagree"),
 		verb(counts[model.OpenSSLDifferentCert], "was sent a different server certificate", "were sent a different server certificate"),

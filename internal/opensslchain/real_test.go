@@ -253,3 +253,22 @@ func TestRealOpenSSLNothingListening(t *testing.T) {
 		}
 	})
 }
+
+// A server that requires a client certificate refuses openssl's
+// handshake, so openssl exits with an error; but it has been sent the
+// chain by then, and the chain is what is cross-checked.
+func TestRealOpenSSLClientCertificateRequired(t *testing.T) {
+	eachTool(t, func(t *testing.T, tool Tool) {
+		for name, v := range map[string]uint16{"TLS 1.3": tls.VersionTLS13, "TLS 1.2": tls.VersionTLS12} {
+			t.Run(name, func(t *testing.T) {
+				cert := fx.ChainCert(t, elliptic.P256(), elliptic.P384())
+				ep := endpoint(t, fx.GoServer(t, &tls.Config{Certificates: []tls.Certificate{cert},
+					ClientAuth: tls.RequireAnyClientCert, MinVersion: v, MaxVersion: v}))
+				r := realChecker(tool).Check(context.Background(), ep, ownRecord(parsed(t, cert)))
+				if oc := r.OpenSSLChain; oc.Result != model.OpenSSLAgrees || len(oc.Certs) != 2 {
+					t.Errorf("result %s (%s), %d certificates; want agrees on the 2 served", oc.Result, deref(oc.Error), len(oc.Certs))
+				}
+			})
+		}
+	})
+}
