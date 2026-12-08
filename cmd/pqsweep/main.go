@@ -198,12 +198,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	var verifier *pipeline.Verifier
+	var verifyServer string
 	if f.verifyDNS != "" {
-		server, err := pipeline.ParseVerifyDNS(f.verifyDNS)
-		if err != nil {
+		if verifyServer, err = pipeline.ParseVerifyDNS(f.verifyDNS); err != nil {
 			return usage(err)
 		}
-		verifier = pipeline.NewVerifier(discover.NewResolver([]string{server}, f.ipv6, 0), server)
+		verifier = pipeline.NewVerifier(discover.NewResolver([]string{verifyServer}, f.ipv6, 0), verifyServer)
 	}
 	if f.active {
 		if err := checkWordlist(f.wordlist); err != nil {
@@ -317,6 +317,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return abort(err)
 	}
 	addrJobs, addrCount := pipeline.PlanAddresses(targets, ports)
+	planned := target.AddSaturating(addrCount, uint64(pipeline.ProbeCount(nameJobs)))
 	if err := pipeline.CheckPlanned(addrCount, uint64(pipeline.ProbeCount(nameJobs)), f.maxHosts, f.force); err != nil {
 		return refuse(err)
 	}
@@ -432,14 +433,31 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			if verifier.GaveUp() {
 				log.Warn("--verify-dns: the second resolver didn't answer several lookups in a row, so it wasn't asked about the rest; they stay intercepted")
 			}
+			// The second round counts towards --max-hosts too. The
+			// first has produced results by now, so a name whose new
+			// answer doesn't fit isn't probed, rather than the run
+			// being refused: it stays intercepted, and says why.
+			room := uint64(math.MaxUint64)
+			if !f.force {
+				room = f.maxHosts - min(planned, f.maxHosts)
+			}
+			again, over := fitMaxHosts(again, room)
+			kept := keepOverMaxHosts(pending, over, verifyServer, f.maxHosts)
+			if len(over) > 0 {
+				log.Warn(fmt.Sprintf("--verify-dns: %s left intercepted, because probing the second resolver's answer would go over --max-hosts %d; raise --max-hosts or use --force to allow it",
+					plural(len(over), "name"), f.maxHosts))
+			}
 			live.Held(0)
-			live.Expect(len(now) + len(again) - len(pending))
+			live.Expect(len(now) + len(again) + len(kept) - len(pending))
 			var done []model.Result
 			record := func(r model.Result) {
 				done = append(done, r)
 				write(r)
 			}
 			for _, r := range now {
+				record(r)
+			}
+			for _, r := range kept {
 				record(r)
 			}
 			second := pipeline.NewGrouper(again, inScope, record)
@@ -482,6 +500,65 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return exitNothingAssessed
 	}
 	return exitOK
+}
+
+// fitMaxHosts takes the jobs of the --verify-dns second round, a whole name
+// at a time and in order, while their probes fit in room: what --max-hosts
+// leaves after the first round. Records that need no probe (a name that
+// doesn't exist) always fit. It returns the jobs kept and, for each name
+// left out, the addresses it would have been probed at.
+func fitMaxHosts(jobs []pipeline.Job, room uint64) ([]pipeline.Job, map[string][]string) {
+	var order []string
+	byName := map[string][]pipeline.Job{}
+	for _, j := range jobs {
+		host := ""
+		if j.Base.FQDN != nil {
+			host = *j.Base.FQDN
+		}
+		if _, ok := byName[host]; !ok {
+			order = append(order, host)
+		}
+		byName[host] = append(byName[host], j)
+	}
+	var fit []pipeline.Job
+	over := map[string][]string{}
+	for _, host := range order {
+		js := byName[host]
+		n := uint64(pipeline.ProbeCount(js))
+		if n <= room {
+			room -= n
+			fit = append(fit, js...)
+			continue
+		}
+		for _, j := range js {
+			if a := j.Endpoint.IP.String(); !slices.Contains(over[host], a) {
+				over[host] = append(over[host], a)
+			}
+		}
+	}
+	return fit, over
+}
+
+// keepOverMaxHosts is the intercepted records, of those --verify-dns was
+// asked about, of the names fitMaxHosts left out, saying why they weren't
+// probed at their new address.
+func keepOverMaxHosts(pending []model.Result, over map[string][]string, server string, maxHosts uint64) []model.Result {
+	var kept []model.Result
+	for _, r := range pending {
+		if r.FQDN == nil || r.Interception == nil {
+			continue
+		}
+		addrs, ok := over[*r.FQDN]
+		if !ok {
+			continue
+		}
+		ic := *r.Interception
+		ic.VerifyDNS = fmt.Sprintf("%s answered %s, not probed: over --max-hosts %d", server, strings.Join(addrs, ", "), maxHosts)
+		r.Interception = &ic
+		r.Assessment = assess.Assess(r)
+		kept = append(kept, r)
+	}
+	return kept
 }
 
 func newLogger(w io.Writer, f flags) *slog.Logger {
