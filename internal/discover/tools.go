@@ -124,12 +124,13 @@ const noUpdateCheck = "-duc"
 const noCloudUpload = "ENABLE_CLOUD_UPLOAD=false"
 
 // runTool runs an external tool, passing each line of its standard output
-// to onLine as it arrives (lines may be any length); onLine reports whether
-// it could read the line. Cancelling ctx kills the tool's whole process
-// group, so a child process can't keep it alive. A failure includes the end
-// of the tool's stderr. If the tool succeeds but printed lines onLine
-// couldn't read, that is an error too: the output format isn't the one the
-// adapter was written for, so whatever was read can't be trusted.
+// to onLine as it arrives (lines up to maxLineLen long; a longer one counts
+// as unreadable); onLine reports whether it could read the line. Cancelling
+// ctx kills the tool's whole process group, so a child process can't keep
+// it alive. A failure includes the end of the tool's stderr. If the tool
+// succeeds but printed lines onLine couldn't read, that is an error too:
+// the output format isn't the one the adapter was written for, so whatever
+// was read can't be trusted.
 //
 // A tool can exit 0 having only written a warning (dnsx does when every
 // query failed), so on success whatever it wrote to stderr goes to warn.
@@ -158,13 +159,24 @@ func runTool(ctx context.Context, path, name, hint string, warn func(string), on
 	}
 	br := bufio.NewReader(stdout)
 	unread, sample := 0, ""
+	var line []byte
+	overlong := false
 	for {
-		line, rerr := br.ReadBytes('\n')
-		if l := bytes.TrimSpace(line); len(l) > 0 && !onLine(l) {
+		chunk, rerr := br.ReadSlice('\n')
+		if len(line)+len(chunk) > maxLineLen {
+			overlong = true // keep reading to the end of the line, but not keeping it
+		} else if !overlong {
+			line = append(line, chunk...)
+		}
+		if rerr == bufio.ErrBufferFull {
+			continue
+		}
+		if l := bytes.TrimSpace(line); overlong || len(l) > 0 && !onLine(l) {
 			if unread++; unread == 1 {
 				sample = extool.Sanitise(string(l[:min(len(l), 4*sampleLen)]), sampleLen)
 			}
 		}
+		line, overlong = line[:0], false
 		if rerr != nil {
 			break
 		}
@@ -199,6 +211,11 @@ const (
 	warningLines = 3
 	failureLines = 8
 )
+
+// maxLineLen caps a line of a tool's output: a longer one is counted as
+// unreadable rather than held in memory. Records are far shorter, though
+// one tens of kilobytes long is still read.
+const maxLineLen = 1 << 20
 
 // sampleLen is how much of an unreadable line an error quotes.
 const sampleLen = 120
