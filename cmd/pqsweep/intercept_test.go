@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -172,7 +173,7 @@ func TestResolverThatAnswersEverythingEndToEnd(t *testing.T) {
 }
 
 // certServerAt is certServer on a chosen address.
-func certServerAt(t *testing.T, addr, cn string, sans []string) {
+func certServerAt(t *testing.T, addr, cn string, sans []string) error {
 	t.Helper()
 	k, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	tpl := &x509.Certificate{SerialNumber: big.NewInt(9), Subject: pkix.Name{CommonName: cn}, DNSNames: sans,
@@ -180,7 +181,7 @@ func certServerAt(t *testing.T, addr, cn string, sans []string) {
 	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, k)
 	ln, err := tls.Listen("tcp", addr, &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: k}}})
 	if err != nil {
-		t.Skipf("can't listen on %s: %v", addr, err)
+		return err
 	}
 	t.Cleanup(func() { ln.Close() })
 	go func() {
@@ -192,6 +193,37 @@ func certServerAt(t *testing.T, addr, cn string, sans []string) {
 			go func() { defer c.Close(); c.(*tls.Conn).Handshake(); io.Copy(io.Discard, c) }()
 		}
 	}()
+	return nil
+}
+
+// certServerElsewhere is certServer on the given port of an IPv4 address
+// of this machine other than 127.0.0.1, which it returns: 127.0.0.2 where
+// the loopback interface has it (Linux), or else another interface's
+// address (macOS's lo0 has only 127.0.0.1). With none, the test is
+// skipped, except in CI, where it fails.
+func certServerElsewhere(t *testing.T, port, cn string, sans []string) string {
+	t.Helper()
+	candidates := []string{"127.0.0.2"}
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && !n.IP.IsLoopback() && !n.IP.IsLinkLocalUnicast() {
+				candidates = append(candidates, n.IP.String())
+			}
+		}
+	}
+	var errs []string
+	for _, ip := range candidates {
+		err := certServerAt(t, net.JoinHostPort(ip, port), cn, sans)
+		if err == nil {
+			return ip
+		}
+		errs = append(errs, err.Error())
+	}
+	if os.Getenv("CI") != "" {
+		t.Fatalf("no IPv4 address other than 127.0.0.1 to listen on: %s", strings.Join(errs, "; "))
+	}
+	t.Skipf("no IPv4 address other than 127.0.0.1 to listen on: %s", strings.Join(errs, "; "))
+	return ""
 }
 
 // --verify-dns with a clean resolver: names it says don't exist are
@@ -200,13 +232,12 @@ func TestVerifyDNSEndToEnd(t *testing.T) {
 	addr := certServer(t, "Portal", nil)
 	port := strings.Split(addr, ":")[1]
 	zone, names := filteredNames(t, 25)
+	real := names[20:]
+	elsewhere := certServerElsewhere(t, port, "real", real)
 	clean := fakedns.Zone{}
-	var real []string
-	for _, n := range names[20:] {
-		clean[n] = fakedns.Records{A: []string{"127.0.0.2"}}
-		real = append(real, n)
+	for _, n := range real {
+		clean[n] = fakedns.Records{A: []string{elsewhere}}
 	}
-	certServerAt(t, "127.0.0.2:"+port, "real", real)
 	dns, verify := fakedns.Start(t, zone), fakedns.Start(t, clean)
 	resolvers := writeFile(t, "resolvers.txt", dns.Addr+"\n", 0o600)
 
@@ -222,7 +253,7 @@ func TestVerifyDNSEndToEnd(t *testing.T) {
 			t.Fatalf("%s: dns %+v", name, r.DNS)
 		}
 		if slices.Contains(real, name) {
-			if r.Status != model.StatusOK || r.IP != "127.0.0.2" || r.Assessment.Tier != model.TierGood ||
+			if r.Status != model.StatusOK || r.IP != elsewhere || r.Assessment.Tier != model.TierGood ||
 				!strings.Contains(r.Assessment.Reason, "address from "+verify.Addr+" via --verify-dns (the configured resolver answered 127.0.0.1)") {
 				t.Errorf("%s: %s at %s, %s %q", name, r.Status, r.IP, r.Assessment.Tier, r.Assessment.Reason)
 			}
