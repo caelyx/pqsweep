@@ -213,3 +213,40 @@ func TestFallbackAcceptanceProvesClassicalAcceptance(t *testing.T) {
 		})
 	}
 }
+
+// "PQ only" needs every classical door seen shut by a refusal: the alerts
+// RFC 8446 has a server send when it can't agree parameters or a version.
+// Any other alert, on the classical probe or on a version probe, leaves
+// classical acceptance inconclusive.
+func TestClassicalRefusalNeedsARefusalAlert(t *testing.T) {
+	cases := []struct {
+		name  string
+		alert func(n int) uint8 // P1, 5 groups, then V1.2, V1.1, V1.0, then C
+		v     map[string]model.TriState
+	}{
+		{"classical probe", func(n int) uint8 {
+			if n == 10 {
+				return alertInternalError
+			}
+			return 0
+		}, versions(yes, no, no, no)},
+		{"version probes", func(n int) uint8 {
+			if n >= 7 && n <= 9 {
+				return alertInternalError
+			}
+			return 0
+		}, versions(yes, no, no, no)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			server := goServer(t, &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}})
+			r := probeAddr(t, alertFront(t, server, c.alert))
+			checkStatus(t, r, model.StatusOK)
+			checkMap(t, "versions", r.TLS.Versions, c.v)
+			checkTri(t, "classical_accepted", r.PQ.ClassicalAccepted, inc)
+			if want := "inconclusive probes: " + causeOddAlert + " (classical)"; str(r.Error) != want {
+				t.Errorf("error = %q, want %q", str(r.Error), want)
+			}
+		})
+	}
+}

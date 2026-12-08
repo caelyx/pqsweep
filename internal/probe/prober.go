@@ -188,6 +188,10 @@ type session struct {
 	// abandoned. Another would most likely cost as much CPU, so no further
 	// zcrypto attempts are made.
 	zcryptoAbandoned bool
+	// oddRefusal: a version probe was refused with an alert that isn't a
+	// refusal (see refusal), so it can't show classical key exchange
+	// refused.
+	oddRefusal bool
 }
 
 // run is the probe sequence:
@@ -467,7 +471,13 @@ func (s *session) probeVersion(v uint16) {
 		if result, cause = interpret(zo, zerr); result == model.Yes {
 			engine = EngineZcrypto
 		}
+		o = zo
 	}
+	s.mu.Lock()
+	if result == model.No && !refusal(o.alert) {
+		s.oddRefusal = true
+	}
+	s.mu.Unlock()
 	s.setVersion(v, result, engine)
 	s.noteUnsure("TLS "+versionKey[v], cause)
 }
@@ -495,14 +505,36 @@ func (s *session) classicalAcceptance(p1 outcome, negotiated uint16) {
 		r.PQ.ClassicalAccepted = model.Yes // TLS ≤ 1.2 is classical by definition
 	default:
 		o, err := s.try(EngineStd, attempt{minVersion: tls.VersionTLS13, maxVersion: tls.VersionTLS13, groups: ClassicalOffer})
-		r.PQ.ClassicalAccepted = s.tls13Result(classicalLabel, o, err, EngineStd)
+		result := s.tls13Result(classicalLabel, o, err, EngineStd)
 		// "No" means every classical door was seen shut: C
 		// refused, and TLS 1.2, 1.1 and 1.0 refused. A version probe that
 		// was inconclusive or didn't run leaves it unknown.
-		if r.PQ.ClassicalAccepted == model.No && !s.everyLowerVersionRefused() {
-			r.PQ.ClassicalAccepted = model.Inconclusive
+		if result == model.No && !s.everyLowerVersionRefused() {
+			result = model.Inconclusive
 		}
+		// And shut by a refusal. "No" here makes the endpoint PQ_ONLY, a
+		// GOOD verdict, so an alert that doesn't mean the offer was
+		// refused (internal_error, say) isn't enough.
+		if result == model.No && (!refusal(o.alert) || s.oddRefusalSeen()) {
+			result = model.Inconclusive
+			s.noteUnsure(classicalLabel, causeOddAlert)
+		}
+		r.PQ.ClassicalAccepted = result
 	}
+}
+
+// refusal reports whether alert is one RFC 8446 has a server send when it
+// refuses the offer: handshake_failure or insufficient_security when it
+// can't agree on parameters (§4.1.1), protocol_version when it doesn't
+// support the versions offered (§4.2.1).
+func refusal(alert uint8) bool {
+	return alert == alertHandshakeFailure || alert == alertInsufficientSecurity || alert == alertProtocolVersion
+}
+
+func (s *session) oddRefusalSeen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.oddRefusal
 }
 
 // resolveTLS13 settles TLS 1.3 support when no probe established it.
@@ -667,6 +699,7 @@ func (s *session) tls13Result(label string, o outcome, err error, e Engine) mode
 const (
 	causeClosed       = "connection closed or reset without a TLS alert"
 	causeTimeout      = "timed out"
+	causeOddAlert     = "TLS alert other than a refusal"
 	causeAbandoned    = "zcrypto handshake overran the timeout and was abandoned"
 	causeAfterAbandon = "not attempted, as an earlier zcrypto handshake with this endpoint was abandoned"
 	causeZcryptoBusy  = "not attempted, as too many abandoned zcrypto handshakes are still running"
@@ -675,7 +708,7 @@ const (
 )
 
 // causeOrder is the order causes are listed in.
-var causeOrder = []string{causeClosed, causeTimeout, causeAbandoned, causeAfterAbandon, causeZcryptoBusy, causeNoConnect, causeOther}
+var causeOrder = []string{causeClosed, causeTimeout, causeOddAlert, causeAbandoned, causeAfterAbandon, causeZcryptoBusy, causeNoConnect, causeOther}
 
 // Names for P1 and the C probe among the inconclusive probes.
 const (
@@ -684,7 +717,8 @@ const (
 )
 
 // interpret is the outcome table for every follow-up probe (P-group, C and
-// V): accepted is "yes" and a TLS alert is "no".
+// V): accepted is "yes" and a TLS alert is "no" (classicalAcceptance asks
+// more of a "no": see refusal).
 // Anything else is inconclusive, with the cause. That includes a connection
 // closed or reset without an alert: a load balancer, rate limiter or busy
 // device on the path closes connections too, so it says nothing about what
