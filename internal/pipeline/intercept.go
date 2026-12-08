@@ -106,7 +106,8 @@ func (g *Grouper) Add(r model.Result) {
 // Flush emits what is still held: the run was cut short. A group that is
 // already big enough is decided as usual. The rest can't be: more names
 // served the same certificate might have made a group, so they are written
-// as not assessed, never with the verdict of what may be a block page.
+// as not assessed, never with the verdict of what may be a block page;
+// inside --scope, where a group keeps its verdicts, they keep them too.
 func (g *Grouper) Flush() {
 	for ap := range g.held {
 		g.release(ap)
@@ -148,7 +149,8 @@ func (g *Grouper) release(ap netip.AddrPort) {
 				} else {
 					r = intercept(r, ic)
 				}
-			case unfinished && !g.covered[ap][fp]:
+			case unfinished && !inScope && !g.covered[ap][fp]:
+				// Inside --scope the verdicts would stand either way.
 				r = undecided(r, g.planned[ap]-g.remaining[ap], g.planned[ap])
 			}
 			g.emit(r)

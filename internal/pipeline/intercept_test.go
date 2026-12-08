@@ -247,6 +247,21 @@ func TestFlushDecidesOnTheEvidenceSoFar(t *testing.T) {
 	}
 }
 
+// Inside --scope a suspect group keeps its verdicts anyway, so a run cut
+// short has nothing to decide there: the records stand.
+func TestFlushKeepsVerdictsInsideScope(t *testing.T) {
+	ss := names(15, "in", "192.0.2.10", "Appliance", "ap", model.No)
+	out := group(t, ss, scopeOf(t, "192.0.2.0/24"), 5)
+	if len(out) != 5 {
+		t.Fatalf("got %d records", len(out))
+	}
+	for _, r := range out {
+		if r.Status != model.StatusOK || r.Assessment.Tier != model.TierGood {
+			t.Fatalf("%s: %s %s %q", *r.SNI, r.Status, r.Assessment.Tier, r.Assessment.Reason)
+		}
+	}
+}
+
 // A certificate that covered some name at the address isn't a block page's,
 // so its records keep their verdicts even when the run is cut short.
 func TestFlushKeepsVerdictsForACoveringCertificate(t *testing.T) {
