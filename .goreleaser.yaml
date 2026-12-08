@@ -14,7 +14,7 @@ builds:
     # {{ .Tag }} keeps the leading v, so 'pqsweep --version' reads as it
     # does for a 'go install ...@vX.Y.Z' build.
     ldflags:
-      - -s -w -X main.version={{ .Tag }}
+      - -s -w -X main.version={{ if .IsSnapshot }}{{ .Version }}{{ else }}{{ .Tag }}{{ end }}
 
 archives:
   - formats: [tar.gz]

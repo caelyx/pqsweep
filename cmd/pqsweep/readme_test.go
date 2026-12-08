@@ -192,8 +192,12 @@ func TestReleaseVersionIsTheTag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`-X main\.version=\{\{ \.Tag \}\}`).Match(release) {
-		t.Error(".goreleaser.yaml doesn't set main.version to {{ .Tag }}")
+	// A tagged release prints its tag, as a go install build does; a
+	// snapshot keeps goreleaser's snapshot version, so it isn't mistaken
+	// for the last tag.
+	want := "-X main.version={{ if .IsSnapshot }}{{ .Version }}{{ else }}{{ .Tag }}{{ end }}"
+	if !strings.Contains(string(release), want) {
+		t.Errorf(".goreleaser.yaml doesn't set main.version with %q", want)
 	}
 }
 
