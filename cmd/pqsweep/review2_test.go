@@ -254,3 +254,15 @@ func TestQuietWithVerboseIsAUsageError(t *testing.T) {
 		t.Errorf("exit %d, stderr %q, stdout %q", o.code, o.stderr, o.stdout)
 	}
 }
+
+// With --force, an address range as wide as IPv6 plus a name doesn't wrap
+// the endpoint count round to a small number.
+func TestEndpointTotalsSaturate(t *testing.T) {
+	dns := fakedns.Start(t, fakedns.Zone{"www.example.test": {A: []string{"127.0.0.1"}}})
+	resolvers := writeFile(t, "resolvers.txt", dns.Addr+"\n", 0o600)
+	// Interrupted once the plan is logged: nothing is dispatched.
+	o := invoke(t, invocation{cancelOn: "planned ", args: []string{"-v", "--force", "--resolvers", resolvers, "::/0", "www.example.test"}})
+	if !strings.Contains(o.stderr, "planned 18446744073709551615 endpoints (1 from names)") {
+		t.Errorf("stderr %q", o.stderr)
+	}
+}

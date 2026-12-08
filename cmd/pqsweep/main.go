@@ -406,7 +406,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	outs.begin()
 	jobs := concat(addrJobs, slices.Values(nameJobs))
-	count := addrCount + uint64(len(nameJobs))
+	// Saturating: with --force, an address range can be as wide as IPv6.
+	count := target.AddSaturating(addrCount, uint64(len(nameJobs)))
 	log.Debug(fmt.Sprintf("planned %s (%d from names)", plural(count, "endpoint"), len(nameJobs)))
 	if f.prescan != "" {
 		live.Stage("checking " + report.FormatCount(count) + " endpoints for open ports with naabu")
@@ -415,9 +416,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return abort(err)
 		}
 		jobs, count = slices.Values(scanned), uint64(len(scanned))
-	} else if probed := addrCount + uint64(pipeline.ProbeCount(nameJobs)); probed > pipeline.PrescanHint {
+	} else if planned > pipeline.PrescanHint {
 		log.Info(fmt.Sprintf("tip: this sweep has %s endpoints; --prescan naabu (https://github.com/projectdiscovery/naabu) skips closed ports much faster, and --quick needs fewer handshakes per endpoint",
-			report.FormatCount(probed)))
+			report.FormatCount(planned)))
 	}
 
 	// Probe.
