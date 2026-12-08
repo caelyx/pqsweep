@@ -172,7 +172,10 @@ type session struct {
 	// tls13Result, setVersion, setGroup, anyGroupYes and anyLowerVersion
 	// take it themselves. p, ctx and ep never change.
 	mu sync.Mutex
-	r  model.Result
+	// r is the record. Once r.Zcrypto.Abandoned is set, no further
+	// zcrypto attempts are made: another would most likely cost as much
+	// CPU.
+	r model.Result
 
 	probes        int
 	anyAccepted   bool              // some attempt proved TLS parameters accepted
@@ -185,10 +188,6 @@ type session struct {
 	unsure        map[string]string // why each inconclusive probe was (label → cause)
 	p1bAccepted   bool              // the classical fallback (P1b) was accepted
 	p1Cause       string            // how the browser-like handshake failed, when it failed twice
-	// zcryptoAbandoned: a zcrypto handshake with this endpoint was
-	// abandoned. Another would most likely cost as much CPU, so no further
-	// zcrypto attempts are made.
-	zcryptoAbandoned bool
 	// oddRefusal: a version probe was refused with an alert that isn't a
 	// refusal (see refusal), so it can't show classical key exchange
 	// refused.
@@ -606,16 +605,18 @@ func (s *session) try(e Engine, a attempt) (outcome, error) {
 
 // declined returns why an attempt with engine e isn't made, or nil: a
 // zcrypto handshake with this endpoint was already abandoned, or the
-// engine itself declines.
+// engine itself declines (recorded in r.Zcrypto.Declined).
 func (s *session) declined(e Engine, eng engine) error {
 	s.mu.Lock()
-	abandoned := s.zcryptoAbandoned
-	s.mu.Unlock()
-	if e == EngineZcrypto && abandoned {
+	defer s.mu.Unlock()
+	if e == EngineZcrypto && s.r.Zcrypto.Abandoned {
 		return errors.New(causeAfterAbandon)
 	}
 	if d, ok := eng.(decliner); ok {
-		return d.decline()
+		if err := d.decline(); err != nil {
+			s.r.Zcrypto.Declined = true
+			return err
+		}
 	}
 	return nil
 }
@@ -653,7 +654,7 @@ func (s *session) observeLocked(o outcome) {
 			s.onlyTimeouts = false
 		}
 		if o.fail == failAbandoned {
-			s.zcryptoAbandoned = true
+			s.r.Zcrypto.Abandoned = true
 		}
 	}
 	if o.accepted() && s.r.Cert == nil && len(o.certs) > 0 {
@@ -885,10 +886,14 @@ func (s *session) finishFailed() {
 	}
 	if err != nil {
 		msg := err.Error()
-		if s.zcryptoAbandoned && msg != causeAbandoned {
+		if s.r.Zcrypto.Abandoned && msg != causeAbandoned {
 			// Not the error recorded, but it says why the endpoint cost
 			// so much CPU, and that a probe was left undecided.
 			msg += "; " + causeAbandoned
+		}
+		if s.r.Zcrypto.Declined {
+			// A probe left undecided, which might have been accepted.
+			msg += "; zcrypto probes " + causeZcryptoBusy
 		}
 		s.r.Error = &msg
 	}

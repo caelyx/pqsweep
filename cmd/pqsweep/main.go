@@ -404,7 +404,6 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err := pipeline.CheckPlanned(addrCount, uint64(pipeline.ProbeCount(nameJobs)), f.maxHosts, f.force); err != nil {
 		return refuse(err)
 	}
-	outs.begin()
 	jobs := concat(addrJobs, slices.Values(nameJobs))
 	// Saturating: with --force, an address range can be as wide as IPv6.
 	count := target.AddSaturating(addrCount, uint64(len(nameJobs)))
@@ -420,6 +419,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		log.Info(fmt.Sprintf("tip: this sweep has %s endpoints; --prescan naabu (https://github.com/projectdiscovery/naabu) skips closed ports much faster, and --quick needs fewer handshakes per endpoint",
 			report.FormatCount(planned)))
 	}
+	// Only now, with the plan and the prescan done, are the results of an
+	// earlier run replaced.
+	outs.begin()
 
 	// Probe.
 	// Every connection, openssl's included, waits for --rate and the
@@ -450,6 +452,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	probing.Store(true)
 	live.Start(count)
 	assessed, hidden, failed := 0, 0, false
+	var zcrypto report.ZcryptoTally // zcrypto probes cut short by a server's handshake
 	// Every record reaches the outputs, the live view and --fail-on
 	// through the grouper, once, with its final status: records that may
 	// be in a suspect shared-certificate group are held until their
@@ -468,6 +471,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			assessed++
 		}
 		failed = failed || failOn.Triggered(r)
+		if zcrypto.Add(r) {
+			log.Warn(report.ZcryptoDeclinedNow)
+		}
 	}
 	// With --verify-dns, names the probes show were intercepted wait for
 	// the second resolver.
@@ -551,6 +557,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 	if invalid > 0 {
 		log.Warn(fmt.Sprintf("%s skipped (see above); use --strict to stop on invalid targets", plural(invalid, "invalid target")))
+	}
+	if s := zcrypto.Warning(); s != "" {
+		log.Warn(s)
 	}
 	switch {
 	case outs.err != nil:
@@ -1012,8 +1021,8 @@ func (o *outputs) write(r model.Result) error {
 }
 
 // begin empties the output files, ready for this run's results: called
-// once the plan is accepted. Only regular files are emptied; a device or
-// pipe has nothing to empty.
+// once the plan is accepted and the prescan has run. Only regular files
+// are emptied; a device or pipe has nothing to empty.
 func (o *outputs) begin() {
 	if o.begun {
 		return
@@ -1030,10 +1039,10 @@ func (o *outputs) begin() {
 }
 
 // finish flushes every working writer and closes the files. A run that
-// ends before its plan is accepted (enumeration failed or was interrupted)
-// has written nothing, and must not empty the results of an earlier one:
-// only standard output gets its summary, and the files are closed as they
-// were.
+// ends before its plan is accepted (enumeration or the prescan failed or
+// was interrupted) has written nothing, and must not empty the results of
+// an earlier one: only standard output gets its summary, and the files are
+// closed as they were.
 func (o *outputs) finish(fin report.Finish) {
 	for i, w := range o.writers {
 		if !o.failed[i] && (o.begun || !o.toFile[i]) {

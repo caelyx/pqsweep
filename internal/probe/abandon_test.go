@@ -24,10 +24,12 @@ import (
 )
 
 // hostileExponentBits is the size of the hostile certificate's RSA public
-// exponent. The handshake costs a few seconds of CPU with it: long
-// enough to overrun the short timeout below many times over, short enough
+// exponent; the work is proportional to it. The handshake costs about 3 s
+// of CPU with it on a 2020s x86 core: long enough to overrun the 600 ms
+// the test below allows it (timeout, mTLS read and grace) by five times
+// there, and still by about three on a core twice as fast; short enough
 // that the abandoned handshake finishes soon after the test.
-const hostileExponentBits = 60000
+const hostileExponentBits = 80000
 
 // hugeExponentCert is a self-signed certificate whose RSA key has an
 // 8192-bit modulus and a public exponent of hostileExponentBits bits.
@@ -203,8 +205,10 @@ func TestProbeAbandonsAZcryptoHandshakeThatOverrunsTheTimeout(t *testing.T) {
 	defer waitForAbandoned(t, &zcryptoAbandoned, time.Minute)
 	t.Logf("took %v; probes %d; versions %v; error %q", took, r.Probes, r.TLS.Versions, str(r.Error))
 	// About a dozen attempts, each refused at once but the zcrypto one,
-	// which takes the whole deadline.
-	if limit := o.HandshakeTimeout + o.MTLSRead + time.Second; took > limit {
+	// which takes the whole deadline and the grace period. The allowance
+	// is for slow, busy CI runners: that the probe didn't wait for the
+	// handshake is shown by the outcome and the count below.
+	if limit := o.HandshakeTimeout + o.MTLSRead + abandonGrace + 1500*time.Millisecond; took > limit {
 		t.Errorf("Probe took %v with a %v timeout, want under %v", took, o.HandshakeTimeout, limit)
 	}
 	checkStatus(t, r, model.StatusHandshakeFailed)
@@ -214,6 +218,25 @@ func TestProbeAbandonsAZcryptoHandshakeThatOverrunsTheTimeout(t *testing.T) {
 	}
 	if zcryptoAbandoned.n.Load() == 0 {
 		t.Error("no abandoned zcrypto handshake counted while it still runs")
+	}
+	if want := (model.ZcryptoCutShort{Abandoned: true}); r.Zcrypto != want {
+		t.Errorf("Zcrypto = %+v, want %+v", r.Zcrypto, want)
+	}
+
+	// With two CPUs, the handshake left running takes the whole limit:
+	// another endpoint's zcrypto probes are declined while it runs, and
+	// its record says so.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
+	classical := goServer(t, &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519}})
+	other := New(o).Probe(context.Background(), endpoint(t, classical, ""))
+	if zcryptoAbandoned.n.Load() == 0 && !other.Zcrypto.Declined {
+		t.Log("the abandoned handshake finished before the other endpoint's zcrypto probes; nothing more to check")
+		return
+	}
+	checkStatus(t, other, model.StatusOK)
+	checkTri(t, "MLKEM768", other.PQ.Groups["MLKEM768"], inc)
+	if want := (model.ZcryptoCutShort{Declined: true}); other.Zcrypto != want {
+		t.Errorf("other endpoint's Zcrypto = %+v, want %+v (error %q)", other.Zcrypto, want, str(other.Error))
 	}
 }
 
@@ -332,6 +355,9 @@ func TestNoMoreZcryptoAttemptsOnAnEndpointAfterOneIsAbandoned(t *testing.T) {
 	if r.Probes != 9 { // P1, 6 groups less the one not attempted, 3 versions
 		t.Errorf("probes = %d, want 9", r.Probes)
 	}
+	if want := (model.ZcryptoCutShort{Abandoned: true}); r.Zcrypto != want {
+		t.Errorf("Zcrypto = %+v, want %+v", r.Zcrypto, want)
+	}
 }
 
 // While the process-wide limit of abandoned handshakes is reached, zcrypto
@@ -352,10 +378,22 @@ func TestZcryptoAttemptsAreDeclinedAtTheAbandonedLimit(t *testing.T) {
 	if want := "inconclusive probes: " + causeZcryptoBusy + " (MLKEM512, MLKEM768)"; str(r.Error) != want {
 		t.Errorf("error = %q, want %q", str(r.Error), want)
 	}
+	if want := (model.ZcryptoCutShort{Declined: true}); r.Zcrypto != want {
+		t.Errorf("Zcrypto = %+v, want %+v", r.Zcrypto, want)
+	}
+	// With no handshake accepted, the error is the last failure's, and
+	// says too that a probe was declined.
 	r = p.Probe(context.Background(), endpoint(t, noCommonSuiteServer(t), ""))
+	checkStatus(t, r, model.StatusHandshakeFailed)
 	checkTri(t, "TLS 1.2", r.TLS.Versions["1.2"], inc)
 	if got := b.calls.Load(); got != 0 {
 		t.Errorf("zcrypto handshakes = %d, want none", got)
+	}
+	if !strings.HasSuffix(str(r.Error), "; zcrypto probes "+causeZcryptoBusy) {
+		t.Errorf("error = %q, want it to end %q", str(r.Error), "; zcrypto probes "+causeZcryptoBusy)
+	}
+	if want := (model.ZcryptoCutShort{Declined: true}); r.Zcrypto != want {
+		t.Errorf("Zcrypto = %+v, want %+v", r.Zcrypto, want)
 	}
 
 	// Below the limit, they are made again.
@@ -365,6 +403,9 @@ func TestZcryptoAttemptsAreDeclinedAtTheAbandonedLimit(t *testing.T) {
 		t.Errorf("no zcrypto handshake below the limit (error %q)", str(r.Error))
 	}
 	checkTri(t, "TLS 1.2", r.TLS.Versions["1.2"], no)
+	if r.Zcrypto != (model.ZcryptoCutShort{}) {
+		t.Errorf("Zcrypto = %+v, want nothing cut short", r.Zcrypto)
+	}
 }
 
 // The limit is half the CPUs, and at least one.
