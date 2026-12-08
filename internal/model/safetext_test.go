@@ -50,20 +50,33 @@ func TestResultSanitised(t *testing.T) {
 		Error:      strp(bad),
 		CNAMEChain: []string{bad},
 		Cert:       &Cert{SubjectCN: bad, SANs: []string{"ok.test", bad}},
+		OpenSSLChain: &OpenSSLChain{
+			Error: strp(bad), Tool: bad, ToolPath: bad,
+			Certs: []ChainCert{{Subject: bad, Issuer: bad, PublicKeyAlg: bad, SignatureAlg: bad, SHA256: bad}},
+		},
 	}
 	s := r.Sanitised()
+	oc := s.OpenSSLChain
 	for name, got := range map[string]string{
 		"error": *s.Error, "cname_chain": s.CNAMEChain[0], "cert.subject_cn": s.Cert.SubjectCN,
-		"cert.sans": strings.Join(s.Cert.SANs, ","),
+		"cert.sans":                          strings.Join(s.Cert.SANs, ","),
+		"openssl_chain.error":                *oc.Error,
+		"openssl_chain.tool":                 oc.Tool,
+		"openssl_chain.tool_path":            oc.ToolPath,
+		"openssl_chain.certs.subject":        oc.Certs[0].Subject,
+		"openssl_chain.certs.issuer":         oc.Certs[0].Issuer,
+		"openssl_chain.certs.public_key_alg": oc.Certs[0].PublicKeyAlg,
+		"openssl_chain.certs.signature_alg":  oc.Certs[0].SignatureAlg,
 	} {
 		if strings.ContainsAny(got, "\x1b\u202e\u009b\x7f") || !utf8.ValidString(got) || !strings.Contains(got, `\x1b[2J\u{202E}\u{9B}\x7f\xff`) {
 			t.Errorf("%s = %q; want the unsafe characters as visible escapes", name, got)
 		}
 	}
-	if *r.Error != bad || r.Cert.SubjectCN != bad || r.Cert.SANs[1] != bad || r.CNAMEChain[0] != bad {
+	if *r.Error != bad || r.Cert.SubjectCN != bad || r.Cert.SANs[1] != bad || r.CNAMEChain[0] != bad ||
+		*r.OpenSSLChain.Error != bad || r.OpenSSLChain.Certs[0].Subject != bad {
 		t.Error("Sanitised changed the original record")
 	}
-	if clean := (Result{}).Sanitised(); clean.Error != nil || clean.Cert != nil || clean.CNAMEChain != nil {
+	if clean := (Result{}).Sanitised(); clean.Error != nil || clean.Cert != nil || clean.CNAMEChain != nil || clean.OpenSSLChain != nil {
 		t.Errorf("an empty record gained values: %+v", clean)
 	}
 }

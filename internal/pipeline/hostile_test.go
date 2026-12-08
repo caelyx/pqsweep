@@ -76,7 +76,7 @@ func TestHostileStringsAreEscapedInEveryOutput(t *testing.T) {
 	var jsonl, csv, table, live bytes.Buffer
 	lv := report.NewLive(&live, report.LiveOptions{Size: func() (int, int) { return 200, 50 }})
 	lv.Start(uint64(len(results)))
-	writers := []report.Writer{report.NewJSONL(&jsonl), report.NewCSV(&csv, report.OrderBest), report.NewTable(&table, report.TableOptions{})}
+	writers := []report.Writer{report.NewJSONL(&jsonl), report.NewCSV(&csv, report.CSVOptions{Order: report.OrderBest}), report.NewTable(&table, report.TableOptions{})}
 	for _, r := range results {
 		lv.Add(r)
 		for _, w := range writers {

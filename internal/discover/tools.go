@@ -12,12 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"regexp"
 	"runtime"
 	"strings"
-	"time"
-	"unicode/utf8"
 
+	"github.com/caelyx/pqsweep/internal/extool"
 	"github.com/caelyx/pqsweep/internal/model"
 	"github.com/caelyx/pqsweep/internal/target"
 )
@@ -98,9 +96,6 @@ func lookTool(path, name, hint string) (string, error) {
 // architecture, tool version and a machine-id hash.
 const noUpdateCheck = "-duc"
 
-// toolWaitDelay bounds how long a cancelled tool's output may hold us.
-const toolWaitDelay = 2 * time.Second
-
 // runTool runs an external tool, passing each line of its standard output
 // to onLine as it arrives (lines may be any length); onLine reports whether
 // it could read the line. Cancelling ctx kills the tool's whole process
@@ -117,16 +112,16 @@ func runTool(ctx context.Context, path, name, hint string, warn func(string), on
 		return err
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.SysProcAttr = toolProcAttr()
-	cmd.Cancel = func() error { return killGroup(cmd.Process.Pid) }
-	cmd.WaitDelay = toolWaitDelay
-	stderr := &tailBuffer{max: 2048}
+	cmd.SysProcAttr = extool.ProcAttr()
+	cmd.Cancel = func() error { return extool.KillGroup(cmd.Process.Pid) }
+	cmd.WaitDelay = extool.WaitDelay
+	stderr := &extool.TailBuffer{Max: 2048}
 	cmd.Stderr = stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
 	}
-	// The parent-death signal (procattr_linux.go) is tied to the thread
+	// The parent-death signal (extool.ProcAttr, on Linux) is tied to the thread
 	// that starts the child, so stay on it until the child is done.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -139,7 +134,7 @@ func runTool(ctx context.Context, path, name, hint string, warn func(string), on
 		line, rerr := br.ReadBytes('\n')
 		if l := bytes.TrimSpace(line); len(l) > 0 && !onLine(l) {
 			if unread++; unread == 1 {
-				sample = sanitise(string(l[:min(len(l), 4*sampleLen)]), sampleLen)
+				sample = extool.Sanitise(string(l[:min(len(l), 4*sampleLen)]), sampleLen)
 			}
 		}
 		if rerr != nil {
@@ -151,12 +146,12 @@ func runTool(ctx context.Context, path, name, hint string, warn func(string), on
 		if ctx.Err() != nil {
 			msg = fmt.Sprintf("%s stopped: %v", name, ctx.Err())
 		}
-		if said := stderrSummary(stderr.String(), failureLines); said != "" {
+		if said := extool.StderrSummary(stderr.String(), failureLines); said != "" {
 			msg += ": " + said
 		}
 		return errors.New(msg)
 	}
-	if said := stderrSummary(stderr.String(), warningLines); said != "" && warn != nil {
+	if said := extool.StderrSummary(stderr.String(), warningLines); said != "" && warn != nil {
 		warn(name + " reported: " + said)
 	}
 	if unread > 0 {
@@ -177,43 +172,8 @@ const (
 	failureLines = 8
 )
 
-// stderrSummary is the last maxLines lines of a tool's stderr, sanitised
-// and joined into one line, for a warning or an error message.
-func stderrSummary(text string, maxLines int) string {
-	const maxLine = 200
-	var lines []string
-	for l := range strings.SplitSeq(text, "\n") {
-		if l = strings.TrimSpace(sanitise(strings.TrimSpace(l), maxLine)); l != "" && l != "…" {
-			lines = append(lines, l)
-		}
-	}
-	if len(lines) > maxLines {
-		lines = append([]string{"…"}, lines[len(lines)-maxLines:]...)
-	}
-	return strings.Join(lines, " / ")
-}
-
 // sampleLen is how much of an unreadable line an error quotes.
 const sampleLen = 120
-
-// tailBuffer keeps the last max bytes written to it.
-type tailBuffer struct {
-	buf []byte
-	max int
-}
-
-func (t *tailBuffer) Write(p []byte) (int, error) {
-	t.buf = append(t.buf, p...)
-	if over := len(t.buf) - t.max; over > 0 {
-		for over < len(t.buf) && !utf8.RuneStart(t.buf[over]) {
-			over++ // don't start the tail in the middle of a character
-		}
-		t.buf = append([]byte("…"), t.buf[over:]...)
-	}
-	return len(p), nil
-}
-
-func (t *tailBuffer) String() string { return string(t.buf) }
 
 // nameCollector turns JSON Lines with a "host" field (subfinder and dnsx)
 // into normalised, de-duplicated Names. Only plain host names at or under
@@ -275,7 +235,7 @@ func (c *nameCollector) add(line []byte) bool {
 func (c *nameCollector) report(warn func(string)) {
 	if c.dropped > 0 && warn != nil {
 		warn(fmt.Sprintf("dropped %d of %s's results: not host names under %s (the first was \"%s\")",
-			c.dropped, c.source, c.domain, sanitise(c.sample, 80)))
+			c.dropped, c.source, c.domain, extool.Sanitise(c.sample, 80)))
 	}
 }
 
@@ -284,20 +244,4 @@ func (c *nameCollector) report(warn func(string)) {
 // under example.org.
 func underDomain(name, domain string) bool {
 	return name == domain || strings.HasSuffix(name, "."+domain)
-}
-
-// colourCode matches a terminal colour (SGR) sequence. The tools colour
-// their level tags; that is decoration, and is dropped.
-var colourCode = regexp.MustCompile(`\x1b\[[0-9;]*m`)
-
-// sanitise makes a tool's text safe to print on a terminal: colour codes
-// are removed, every other control or display-altering character becomes a
-// visible escape (model.SafeText, the one sanitiser), and at most max
-// characters are kept.
-func sanitise(s string, max int) string {
-	safe := []rune(model.SafeText(colourCode.ReplaceAllString(s, "")))
-	if len(safe) > max {
-		return string(safe[:max]) + "…"
-	}
-	return string(safe)
 }

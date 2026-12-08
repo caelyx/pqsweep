@@ -12,7 +12,7 @@ func BenchmarkBuffered10k(b *testing.B) {
 	rs := csvResults()
 	for b.Loop() {
 		t := NewTable(io.Discard, TableOptions{})
-		c := NewCSV(io.Discard, OrderBest)
+		c := NewCSV(io.Discard, CSVOptions{Order: OrderBest})
 		for i := range 10000 {
 			r := rs[i%len(rs)]
 			t.Write(r)

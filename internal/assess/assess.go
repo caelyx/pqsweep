@@ -239,7 +239,7 @@ func Assess(r model.Result) model.Assessment {
 			reason += " · client certificate required"
 		}
 		if tier != model.TierNotAssessed { // as for the count and --fail-on (HasP256CA)
-			reason += certKeyNotes(r.CertKeys)
+			reason += certKeyNotes(r.CertKeys) + crossCheckNote(r.OpenSSLChain)
 		}
 		a := verdict(row.class, tier, reason)
 		if tier == model.TierNotAssessed {

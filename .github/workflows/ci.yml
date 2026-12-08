@@ -28,7 +28,17 @@ jobs:
       - name: Lint (gofmt, go vet, staticcheck)
         run: make lint
       - name: Test (loopback fixtures only; live tests never run here)
-        run: go test -race ./...
+        # The --openssl integration tests run against every openssl the
+        # runner has, and must not skip for want of one: both runners have
+        # OpenSSL, and macOS's /usr/bin/openssl is LibreSSL.
+        env:
+          PQSWEEP_REQUIRE_OPENSSL: "1"
+          PQSWEEP_REQUIRE_LIBRESSL: ${{ runner.os == 'macOS' && '1' || '' }}
+        run: |
+          for c in /opt/homebrew/bin/openssl /usr/local/bin/openssl /usr/bin/openssl; do
+            if [ -x "$c" ]; then echo "$c: $("$c" version)"; fi
+          done
+          go test -race ./...
 
   vuln:
     name: Known vulnerabilities (govulncheck)

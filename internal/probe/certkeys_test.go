@@ -9,10 +9,12 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
 	"math/big"
 	"sync"
 	"sync/atomic"
@@ -485,5 +487,39 @@ func TestProbeRecordsCertKeysFromZcrypto(t *testing.T) {
 	}
 	if r.CertKeys.CA != model.CAKeyIssuing {
 		t.Errorf("CertKeys = %+v, want CA %v", r.CertKeys, model.CAKeyIssuing)
+	}
+}
+
+// The prober records the fingerprint of the server certificate it
+// records, for the --openssl cross-check to compare with.
+func TestProbeRecordsTheServerCertificateFingerprint(t *testing.T) {
+	cert := fx.ChainCert(t, elliptic.P256(), elliptic.P384())
+	addr := fx.GoServer(t, &tls.Config{Certificates: []tls.Certificate{cert}})
+	r := probeAddr(t, addr)
+	sum := sha256.Sum256(cert.Certificate[0])
+	if want := hex.EncodeToString(sum[:]); r.CertSHA256 != want {
+		t.Errorf("CertSHA256 = %q, want %q", r.CertSHA256, want)
+	}
+	if unreached := Blank(model.Endpoint{}, time.Now()); unreached.CertSHA256 != "" {
+		t.Errorf("a blank record has CertSHA256 %q", unreached.CertSHA256)
+	}
+}
+
+// ChainKeys, MaxChainCerts and PublicKeyAlg are what the --openssl
+// cross-check uses to read OpenSSL's copy of the chain: the same code as
+// pqsweep's own reading, not a second implementation.
+func TestChainKeysIsCertKeys(t *testing.T) {
+	root := issue(t, "P-384 root", kP384, nil, true)
+	p256Int := issue(t, "P-256 issuing CA", kP256, root, true)
+	leaf := issue(t, "www.example.com", kP256, p256Int, false)
+	chain := served(leaf, p256Int)
+	if got, want := ChainKeys(chain), certKeys(chain); got != want {
+		t.Errorf("ChainKeys = %+v, certKeys = %+v", got, want)
+	}
+	if MaxChainCerts != maxChainCerts {
+		t.Errorf("MaxChainCerts = %d, want %d", MaxChainCerts, maxChainCerts)
+	}
+	if got := PublicKeyAlg(leaf.cert); got != "ECDSA-P256" {
+		t.Errorf("PublicKeyAlg = %q", got)
 	}
 }

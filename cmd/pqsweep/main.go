@@ -28,6 +28,7 @@ import (
 	"github.com/caelyx/pqsweep/internal/assess"
 	"github.com/caelyx/pqsweep/internal/discover"
 	"github.com/caelyx/pqsweep/internal/model"
+	"github.com/caelyx/pqsweep/internal/opensslchain"
 	"github.com/caelyx/pqsweep/internal/pipeline"
 	"github.com/caelyx/pqsweep/internal/probe"
 	"github.com/caelyx/pqsweep/internal/report"
@@ -88,6 +89,10 @@ type terminals struct {
 
 // clampConcurrency is pipeline.ClampConcurrency (aliased for the tests).
 var clampConcurrency = pipeline.ClampConcurrency
+
+// opensslCandidates is where --openssl looks for openssl (replaced in the
+// tests).
+var opensslCandidates = opensslchain.DefaultCandidates
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string, tty terminals) int {
 	fs, f, err := parseFlags(args)
@@ -200,6 +205,14 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err := toolsAvailable(len(enumerating) > 0, f.active, f.prescan != ""); err != nil {
 		return usage(err)
 	}
+	// openssl is looked up, and run, only with --openssl.
+	var openssl opensslchain.Tool
+	if f.openssl {
+		if openssl, err = opensslchain.Find(ctx, opensslCandidates); err != nil {
+			return usage(err)
+		}
+		log.Info(fmt.Sprintf("--openssl: cross-checking served certificate chains with %s (%s)", openssl.Path, openssl.Version))
+	}
 	// dnsx gets the same resolvers as pqsweep's own lookups: --resolvers,
 	// or else the system's.
 	dnsxServers := servers
@@ -212,7 +225,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	concurrency := f.concurrency
 	var rl syscall.Rlimit
 	if syscall.Getrlimit(syscall.RLIMIT_NOFILE, &rl) == nil {
-		if c, lowered := clampConcurrency(concurrency, min(f.parallelProbes, f.perHost), uint64(rl.Cur)); lowered {
+		perEndpoint := min(f.parallelProbes, f.perHost)
+		if f.openssl {
+			// After its probes, an endpoint holds openssl's stdout and
+			// stderr pipes and, briefly, /dev/null for its stdin.
+			perEndpoint = max(perEndpoint, 3)
+		}
+		if c, lowered := clampConcurrency(concurrency, perEndpoint, uint64(rl.Cur)); lowered {
 			log.Warn(fmt.Sprintf("-c %d needs more open files than the limit (%d) allows; using %d (raise the limit with 'ulimit -n')", concurrency, rl.Cur, c))
 			concurrency = c
 		}
@@ -228,12 +247,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		HideUnassessedEnumerated: !f.showUnassessed,
 		FullOutputs:              fullOutputs(f.csv, f.jsonl),
 		QuickNote:                quickNote(f.quick, failOn.Legacy()),
+		OpenSSL:                  openssl.Version,
 	}
 	// On a terminal the table fits its width; anywhere else it is whole.
 	if tty.stdout && tty.width != nil {
 		table.Width = tty.width()
 	}
-	outs, err := openOutputs(stdout, format, table, f.jsonl, f.csv)
+	outs, err := openOutputs(stdout, format, table, f.openssl, f.jsonl, f.csv)
 	if err != nil {
 		return usage(err)
 	}
@@ -306,15 +326,28 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 
 	// Probe.
+	// Every connection, openssl's included, waits for --rate and the
+	// --per-host cap.
+	acquire, wait := pipeline.NewHostLimiter(f.perHost).Acquire, pipeline.RateLimiter(f.rate)
 	prober := probe.New(probe.Options{
 		ConnectTimeout:   f.connectTimeout,
 		HandshakeTimeout: f.timeout,
 		Quick:            f.quick,
 		LegacyChecks:     failOn.Legacy(),
 		ParallelProbes:   f.parallelProbes,
-		Acquire:          pipeline.NewHostLimiter(f.perHost).Acquire,
-		Wait:             pipeline.RateLimiter(f.rate),
+		Acquire:          acquire,
+		Wait:             wait,
 	})
+	var crossCheck func(context.Context, model.Endpoint, model.Result) model.Result
+	if f.openssl {
+		crossCheck = opensslchain.New(opensslchain.Options{
+			Tool:             openssl,
+			ConnectTimeout:   f.connectTimeout,
+			HandshakeTimeout: f.timeout,
+			Acquire:          acquire,
+			Wait:             wait,
+		}).Check
+	}
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 	// The notice runs on its own goroutine; if it has started, wait for it
@@ -338,6 +371,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		PerHost:     f.perHost,
 		Grace:       f.timeout,
 		Tool:        model.Tool{Version: versionString(), Go: runtime.Version()},
+		CrossCheck:  crossCheck,
 	}, func(r model.Result) {
 		live.Add(r)
 		if outs.write(r) != nil {
@@ -665,7 +699,7 @@ type outputs struct {
 	err     error
 }
 
-func openOutputs(stdout io.Writer, format report.Format, topts report.TableOptions, jsonlPath, csvPath string) (*outputs, error) {
+func openOutputs(stdout io.Writer, format report.Format, topts report.TableOptions, opensslColumns bool, jsonlPath, csvPath string) (*outputs, error) {
 	o := &outputs{}
 	add := func(w report.Writer, name string) {
 		o.writers = append(o.writers, w)
@@ -676,7 +710,7 @@ func openOutputs(stdout io.Writer, format report.Format, topts report.TableOptio
 	case report.FormatTable:
 		add(report.NewTable(stdout, topts), "standard output")
 	case report.FormatCSV:
-		add(report.NewCSV(stdout, topts.Order), "standard output")
+		add(report.NewCSV(stdout, report.CSVOptions{Order: topts.Order, OpenSSL: opensslColumns}), "standard output")
 	default:
 		add(report.NewJSONL(stdout), "standard output")
 	}
@@ -703,7 +737,7 @@ func openOutputs(stdout io.Writer, format report.Format, topts report.TableOptio
 		if err != nil {
 			return nil, err
 		}
-		add(report.NewCSV(fh, topts.Order), "--csv "+csvPath)
+		add(report.NewCSV(fh, report.CSVOptions{Order: topts.Order, OpenSSL: opensslColumns}), "--csv "+csvPath)
 	}
 	return o, nil
 }

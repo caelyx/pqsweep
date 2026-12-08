@@ -67,6 +67,7 @@ The CSV and JSON Lines also record the factual classification behind each verdic
   - Separately, `server key is ECDSA P-256 (not distrusted; migration advised)`: Chrome encourages moving the server's own key off P-256, but doesn't distrust it.
 
   Under its summary, the table counts the endpoints with a CA note, and `--fail-on p256-ca` turns any of them into exit status 2: the notes, the count and `--fail-on` cover the same endpoints. The announcement doesn't say how locally installed or enterprise roots will be treated, and `pqsweep` doesn't know.
+- **An optional cross-check of the served chain: `--openssl`.** It runs `openssl s_client -showcerts` against the same address and port, and reads openssl's copy of the certificates with the same code as `pqsweep`'s own (see [How it works](#how-it-works)). That confirms **what was served**, through an independent TLS client and an independent reader of the wire format, and gives each certificate's subject and issuer. Like `pqsweep`, openssl sees only the certificates the server sent: it doesn't fetch missing ones, consult a root store or build the path Chrome would build. So it can't confirm an `inferred` finding (about a key that wasn't sent), or show which path Chrome would choose. It never changes the verdict, an existing note or `--fail-on`. When openssl's copy disagrees with `pqsweep`'s, or openssl was sent a different server certificate, a note says so; the table counts the outcomes under its summary, and the CSV and JSON Lines record them.
 - **The endpoint assessed is whatever terminates TLS at that address.** That may be a CDN edge, a load balancer or a TLS-inspecting proxy, and it may differ from the origin server. Behind a CDN, the verdict describes the connection from clients to the edge; the connection from the edge to the origin isn't seen. On a network that inspects TLS, every endpoint can report the inspecting device's key exchange. If a whole sweep comes back with one identical verdict, check from another network.
 - **`inconclusive` and `NOT_ASSESSED` mean not established.** They don't mean "no", and they don't mean the endpoint is fine. A probe is `inconclusive` when it timed out or its connection was closed without a TLS alert. An endpoint is `NOT_ASSESSED` when it couldn't be reached, didn't speak TLS, was out of scope, or its PQ probes didn't complete. `--fail-on` is never met by either.
 - **How far the results have been checked.** `pqsweep` has been compared with an independent tool (`testssl.sh`) on only 2 endpoints: one `GOOD` endpoint, where the TLS versions and groups agreed, and one where neither tool could complete a TLS handshake. Every `no`, and every RECONFIGURE and UPGRADE path, has been exercised only against test servers built on Go's own TLS stack and on zcrypto. How other TLS stacks answer an offer they don't support hasn't been checked, so results against them are less well validated. Confirm a surprising verdict with a second tool.
@@ -103,15 +104,18 @@ Use `go install` as in [Quick start](#quick-start), or download a static binary 
 
 **Supported platforms:** macOS and Linux, on amd64 and arm64. Windows isn't supported: there is no Windows release and the source doesn't build there (the build stops with a message saying so). On Windows, run the Linux build under WSL.
 
-Some optional features use external tools, which must be on your `PATH`. If one is needed and missing, `pqsweep` says so before it starts and exits 1.
+Some optional features use external tools, which must be on your `PATH` (openssl may instead be in Homebrew's directories; see below). If one is needed and missing, `pqsweep` says so before it starts and exits 1.
 
 | Feature | Tool |
 |---|---|
 | Subdomain enumeration of domain targets | [subfinder](https://github.com/projectdiscovery/subfinder) |
 | `--active` wordlist brute-forcing | [dnsx](https://github.com/projectdiscovery/dnsx) |
 | `--prescan naabu` port prescan | [naabu](https://github.com/projectdiscovery/naabu) |
+| `--openssl` cross-check of served certificate chains | `openssl`: [OpenSSL](https://openssl-library.org/) 3.x or LibreSSL |
 
 Scanning IP addresses, ranges and host names needs no external tools.
+
+For `--openssl`, `pqsweep` uses the first of these that exists: `/opt/homebrew/bin/openssl` (Homebrew on Apple silicon), `/usr/local/bin/openssl` (Homebrew on Intel Macs), `openssl` on your `PATH`, then `/usr/bin/openssl`. So a Homebrew openssl is used even when another comes first on your `PATH`. On macOS, `/usr/bin/openssl` is LibreSSL, and Homebrew's is OpenSSL. The binary and its version are logged at the start (not with `-q`) and recorded in every cross-checked record, and the version is named in the table's summary.
 
 ## Targets
 
@@ -160,6 +164,7 @@ It's written only to standard error on a terminal. It's off with `--no-progress`
 - Piped output gets JSON Lines, so to page the table use `pqsweep … --format table --colour always | less -R`.
 - When a domain is enumerated, endpoints found by enumeration that couldn't be assessed (NXDOMAIN, out of scope, closed and so on) are left out of the table. They're still counted in the summary and listed in the CSV and JSON Lines. `--show-unassessed` shows them in the table too.
 - After `--quick`, the summary says so.
+- With `--openssl`, a line under the summary counts how the cross-checks of assessed endpoints went: how many agree, disagree, were sent a different server certificate, or failed.
 
 ### CSV
 
@@ -179,6 +184,8 @@ X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM512, MLKEM768, MLKEM
 classical_accepted, large_clienthello_intolerance, mtls_required,
 status, scope, source, cname_chain, scanned_at
 ```
+
+With `--openssl`, and only with `--openssl`, two more columns follow `scanned_at`: `openssl_result` and `openssl_detail`. Without it, the columns are exactly those above.
 
 Yes/no columns hold `yes`, `no`, `not_tested` or `inconclusive`. Fields `--quick` skipped are `not_tested`.
 
@@ -206,11 +213,13 @@ What the columns mean (the JSON Lines fields of the same names mean the same):
 | `source` | Where the endpoint came from: `input` (you), `subfinder` or `dnsx` (enumeration) |
 | `cname_chain` | The canonical name the host name resolved through, if any |
 | `scanned_at` | When the endpoint was probed |
+| `openssl_result` | Only with `--openssl`: the cross-check's outcome, `agrees`, `disagrees`, `different_cert` or `failed` (see `openssl_chain.result`); empty if it didn't run because the endpoint's probes didn't complete |
+| `openssl_detail` | Only with `--openssl`: the chain openssl was sent, in order, as each certificate's subject and key, then the issuer of the last one; or why the cross-check failed |
 
 ### JSON Lines
 
 One complete record per endpoint, streamed as results arrive:
-- `"schema": "pqsweep/1"` identifies the format.
+- `"schema": "pqsweep/2"` identifies the format. `pqsweep/2` added `openssl_chain`; nothing else changed from `pqsweep/1`.
 - `assessment.tier` is the verdict, and `assessment.reason` the text the table shows after it, notes included. The ECDSA P-256 findings are notes in `assessment.reason`, not fields of their own; the server key's algorithm is also in `cert.public_key_alg`.
 - Every yes/no field is `yes`, `no`, `not_tested` or `inconclusive`, never a bare boolean, so "didn't test" can't be misread as "no".
 - A probe that timed out, or whose connection was closed with no TLS alert, is `inconclusive`, never `no`: something on the path may have closed it. `error` then names those probes and the cause, even when `status` is `ok`.
@@ -219,7 +228,7 @@ The fields, in the order they are written. Every record has every key; a value t
 
 | Field | Meaning |
 |---|---|
-| `schema` | The format of the record, `pqsweep/1`. It changes whenever a field is added, removed or changes meaning |
+| `schema` | The format of the record, `pqsweep/2`. It changes whenever a field is added, removed or changes meaning |
 | `inputs` | The targets you gave that led to this endpoint. Several targets that reach the same address, port and SNI give one record |
 | `source` | Where the endpoint came from: `input` (you), `subfinder` or `dnsx` (enumeration) |
 | `fqdn` | The host name; `null` for an address target |
@@ -254,21 +263,34 @@ The fields, in the order they are written. Every record has every key; a value t
 | `assessment.tier` | The verdict: `GOOD`, `RECONFIGURE`, `UPGRADE` or `NOT_ASSESSED` |
 | `assessment.tier_rank` | The verdict as a number, for sorting: 1, 2, 3 or 9 |
 | `assessment.reason` | Why it has that verdict, ending with the next action for RECONFIGURE and UPGRADE, then any notes, such as an ECDSA P-256 key in the certificate chain |
+| `openssl_chain` | The `--openssl` cross-check of the served chain. `null` without `--openssl`, and for endpoints whose probes didn't complete (`status` other than `ok`) |
+| `openssl_chain.result` | `agrees` (the same server certificate, and the same ECDSA P-256 findings), `disagrees` (the same server certificate, but different CA certificates, so the findings differ), `different_cert` (openssl was sent another server certificate, or `pqsweep` recorded none, so there is nothing to compare) or `failed` |
+| `openssl_chain.error` | Why it failed; `null` otherwise. For example a timeout, openssl's exit status and the end of its error output, output with no certificates, or a server name that isn't a valid DNS name, which is never passed to openssl |
+| `openssl_chain.tool` | What `openssl version` printed, such as `LibreSSL 3.3.6` |
+| `openssl_chain.tool_path` | The openssl binary that ran |
+| `openssl_chain.server_cert` | `same` or `different`: whether openssl was sent the server certificate `pqsweep` recorded, by SHA-256 fingerprint. `null` if it failed |
+| `openssl_chain.p256_ca` | The strongest ECDSA P-256 CA-key finding from each copy of the chain. `null` if it failed |
+| `openssl_chain.p256_ca.pqsweep` | From `pqsweep`'s copy: `none`, `root_inferred`, `higher`, `issuing_inferred` or `issuing`, as in the notes (see [What a result tells you](#what-a-result-does-and-doesnt-tell-you)) |
+| `openssl_chain.p256_ca.openssl` | The same, from openssl's copy |
+| `openssl_chain.server_key_p256` | Whether each copy's server certificate has an ECDSA P-256 key. `null` if it failed |
+| `openssl_chain.server_key_p256.pqsweep` | `yes` or `no`; `not_tested` if `pqsweep` recorded no certificate |
+| `openssl_chain.server_key_p256.openssl` | `yes` or `no` |
+| `openssl_chain.certs` | The certificates openssl was sent, in the order sent (at most the first 16). Each has `subject` and `issuer` (RFC 4514 strings, cut at 256 characters), `public_key_alg`, `signature_alg` and `sha256` (the fingerprint, in hex). `[]` if it failed |
 | `probes` | How many TCP connections were made to the endpoint |
-| `duration_ms` | How long the endpoint took, in milliseconds, including time spent waiting for its turn |
+| `duration_ms` | How long the endpoint took, in milliseconds, including time spent waiting for its turn and any `--openssl` cross-check |
 | `scanned_at` | When the endpoint was probed |
 | `tool` | The `pqsweep` build that wrote the record |
 | `tool.version` | Its version |
 | `tool.go` | The Go version it was built with |
 
-`error`, `fqdn`, `sni`, `cname_chain`, `cert.subject_cn` and `cert.sans` can carry text from a server, from DNS or from an external tool. Control characters, invisible and bidirectional Unicode characters and invalid UTF-8 in them are written as visible escapes such as `\x1b` and `\u{202E}`, never raw, in every output.
+`error`, `fqdn`, `sni`, `cname_chain`, `cert.subject_cn`, `cert.sans` and the text in `openssl_chain` can carry text from a server, from DNS or from an external tool. Control characters, invisible and bidirectional Unicode characters and invalid UTF-8 in them are written as visible escapes such as `\x1b` and `\u{202E}`, never raw, in every output.
 
 <details>
 <summary>Example record (from the loopback demo, run with <code>-delay 0</code>)</summary>
 
 ```json
 {
-  "schema": "pqsweep/1",
+  "schema": "pqsweep/2",
   "inputs": ["127.0.0.1:62938"],
   "source": "input",
   "fqdn": null,
@@ -309,6 +331,7 @@ The fields, in the order they are written. Every record has every key; a value t
     "tier_rank": 1,
     "reason": "PQ preferred (X25519MLKEM768); classical also accepted"
   },
+  "openssl_chain": null,
   "probes": 9,
   "duration_ms": 85,
   "scanned_at": "2026-12-06T00:31:43.470944+11:00",
@@ -332,6 +355,12 @@ pqsweep -f targets.txt | jq -r 'select(.flags.legacy_tls == "yes") | "\(.fqdn //
 
 # endpoints whose chain has an ECDSA P-256 CA key (every CA note, and no other note, says "CA key")
 pqsweep -f targets.txt | jq -r 'select(.assessment.reason | contains("CA key")) | "\(.fqdn // .ip):\(.port)"'
+
+# with --openssl: endpoints where openssl's copy of the chain disagrees, or it was sent another certificate
+pqsweep --openssl -f targets.txt | jq -r 'select(.openssl_chain.result == "disagrees" or .openssl_chain.result == "different_cert") | "\(.fqdn // .ip):\(.port) \(.openssl_chain.result)"'
+
+# with --openssl: each certificate served, as subject <- issuer [key]
+pqsweep --openssl -f targets.txt | jq -r 'select(.openssl_chain.certs != null) | "\(.fqdn // .ip):\(.port)", (.openssl_chain.certs[] | "  \(.subject) <- \(.issuer) [\(.public_key_alg)]")'
 ```
 
 ## Flags
@@ -369,6 +398,12 @@ pqsweep -f targets.txt | jq -r 'select(.assessment.reason | contains("CA key")) 
 | `--quick` | | Same verdict, fewer handshakes. TLS 1.0/1.1 and spare key-exchange groups are reported `not_tested` |
 | `--prescan SCANNER` | | Find open ports first with an external scanner (`naabu`) |
 
+**Certificate chains**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--openssl` | | Also fetch each completed endpoint's served certificate chain with `openssl s_client` (one more connection each), and cross-check `pqsweep`'s reading of it. Disagreements are noted. It confirms what was served, not the path Chrome would build, and changes no verdict. See [Install](#install) for which openssl is used |
+
 **Output**
 
 | Flag | Default | Meaning |
@@ -390,7 +425,7 @@ pqsweep -f targets.txt | jq -r 'select(.assessment.reason | contains("CA key")) 
 | Code | Meaning |
 |---|---|
 | 0 | The scan completed |
-| 1 | Usage or configuration error, including a missing subfinder, dnsx or naabu |
+| 1 | Usage or configuration error, including a missing subfinder, dnsx, naabu or (with `--openssl`) openssl |
 | 2 | A `--fail-on` condition was met |
 | 3 | Interrupted, an output failed, or a fatal error. Partial results are still written. Takes precedence over 2. |
 | 4 | No endpoint could be assessed (all NOT_ASSESSED) |
@@ -398,7 +433,7 @@ pqsweep -f targets.txt | jq -r 'select(.assessment.reason | contains("CA key")) 
 
 `--fail-on` tests what was found, not what was proved absent. A condition is never met by an endpoint that couldn't be assessed (`NOT_ASSESSED`: unreachable, handshake failed, PQ probes inconclusive), and `legacy` is met only by `legacy_tls: yes`, not by `inconclusive` or `not_tested`. `p256-ca` is met by any of the four CA notes (see [What a result tells you](#what-a-result-does-and-doesnt-tell-you)), including the "may" and "inferred" ones, but not by the server-key note. So status 0 means "nothing that was assessed met a condition", not "every endpoint passed". Status 4 covers only the case where nothing at all could be assessed. For a strict gate, also check the summary line, or count `NOT_ASSESSED` rows in the CSV or JSON Lines.
 
-On Ctrl-C, `pqsweep` says what it's doing, stops starting new probes, lets running ones finish within `--timeout`, writes everything it has, and exits 3. Press Ctrl-C again to stop at once: that discards the table and the CSV, which are only written at the end, keeps the JSON Lines already written, and exits with status 130. A closed terminal or dropped SSH session (SIGHUP), SIGTERM and SIGQUIT are handled the same way, and any subfinder, dnsx or naabu that is running is stopped with it.
+On Ctrl-C, `pqsweep` says what it's doing, stops starting new probes, lets running ones finish within `--timeout`, writes everything it has, and exits 3. Press Ctrl-C again to stop at once: that discards the table and the CSV, which are only written at the end, keeps the JSON Lines already written, and exits with status 130. A closed terminal or dropped SSH session (SIGHUP), SIGTERM and SIGQUIT are handled the same way, and any subfinder, dnsx, naabu or openssl that is running is stopped with it. An `--openssl` cross-check is stopped at once, not after the grace period, and none is started after Ctrl-C; the endpoint's own result stands, and its cross-check is recorded as failed (`interrupted`).
 
 If an output fails, `pqsweep` stops early, still writes the other outputs, and exits 3. The table's summary line then says `stopped early by an error, partial` (after Ctrl-C it says `interrupted, partial`). For example, `| head` closes standard output early, and the `--csv` file is still written.
 
@@ -426,6 +461,14 @@ No application data is sent. Certificates are recorded, not validated.
 
 A self-signed server certificate has no CA, so it gets no CA note. Signatures made with SHA-1 or MD5, which Go's certificate library won't check, are checked here, so a CA certificate that merely has the issuer's name isn't taken for the issuer. Only the first 16 certificates sent are looked at, which keeps the work small whatever a server sends.
 
+**The `--openssl` cross-check** runs after an endpoint's probes, for each endpoint whose probes completed (`status` `ok`):
+- **Where it connects:** `openssl s_client -host ADDRESS -port PORT -showcerts`, to the address and port that were probed, with `-showcerts` so it prints every certificate the server sent. The name is never looked up again. `-servername` is added only when `pqsweep` sent SNI, with the same name, and only if it is a plain DNS name: letters, digits and hyphens, with no label starting with `-`, so nothing can reach openssl as an option. Names with underscores aren't passed either, because LibreSSL refuses them as SNI; the cross-check is then recorded as failed without connecting. Address targets get no SNI. `-host` and `-port` are used rather than `-connect` because LibreSSL's `s_client` doesn't accept the `[address]:port` form OpenSSL needs for IPv6; both accept `-host` and `-port`.
+- **How it runs:** without a shell, with an empty standard input (`/dev/null`), so it ends once the handshake is done and sends no application data. Its connection waits for `--rate` and `--per-host` like any other, and counts in `probes`. It has `--connect-timeout` plus `--timeout` plus one second; then it, and any child process, is killed. On Ctrl-C it is killed at once: unlike a probe, it has no grace period. At most 1 MiB of its output is read.
+- **What is read:** the PEM certificate blocks openssl prints, in order, at most the first 16, parsed with Go's certificate parser. openssl's own text, which differs between OpenSSL and LibreSSL and between versions, and its verification result are ignored: `pqsweep` makes an inventory, it doesn't validate.
+- **The comparison:** the server certificates are compared by SHA-256 fingerprint, and openssl's copy of the chain goes through the same code as `pqsweep`'s own (`certKeys`), including Go's certificate parser. What is independent is the TLS client and how the list of certificates is taken off the wire, not the parsing or the P-256 rules. So in practice `disagrees` means openssl was sent the same server certificate but different CA certificates.
+- **If openssl exits with an error after printing the chain**, as it does when the server requires a client certificate and refuses the rest of the handshake, the chain still counts.
+- **If openssl fails** (a timeout, a refused handshake, unreadable output), the record says so and why. The probe's own result stands: a failed or interrupted cross-check never makes an endpoint `NOT_ASSESSED`.
+
 ## Performance and large sweeps
 
 `pqsweep` already probes up to `-c` endpoints at once (default 100) across every CPU core. Running more copies or threads wouldn't help; it would only get around `--rate`. A full probe of one endpoint costs a few milliseconds of CPU. What decides the speed:
@@ -449,6 +492,7 @@ pqsweep 10.0.0.0/16 --prescan naabu --quick --rate 1000 -c 500
 
 A large sweep spreads across many addresses, so `--per-host` and `--parallel-probes` don't need raising.
 
+- **`--openssl`** adds one connection and one openssl process for each endpoint whose probes completed, run after its probes while it keeps its place in `-c`. Each takes about as long as one handshake, plus starting the process.
 - **Politeness:** `--per-host` caps how many connections any one IP address sees at once (default 2), and `--rate` caps new connections per second across the whole run.
 - **Memory:** the table and CSV keep every result in memory, about 2.5 KB per assessed endpoint, so roughly 160 MB for 65,536 endpoints. For very large sweeps, stream JSON Lines only (`--format jsonl`, no `--csv`).
 - **Limits outside pqsweep:**
@@ -460,6 +504,7 @@ A large sweep spreads across many addresses, so `--per-host` and `--parallel-pro
 
 - **Key exchange only:** PQ certificates and signatures (ML-DSA) aren't assessed. The certificate's algorithms are recorded in the JSON Lines, and its chain is checked for ECDSA P-256 keys, nothing more.
 - **The ECDSA P-256 check sees one handshake's chain:** a server with both an RSA and an ECDSA certificate picks one from what the client offers. `pqsweep`'s browser-like offer is close to Chrome's, but which certificate Chrome gets from every server stack hasn't been checked. Probes without SNI (address targets) may get a default certificate that real visitors never see, and behind a CDN or a TLS-inspecting proxy the chain is the edge's or the proxy's. Chrome builds its own certificate path, which is why a P-256 key above the issuing CA gets only a "may". How Chrome will treat locally installed or enterprise roots wasn't announced. In a private PKI, an inferred key on another 256-bit curve (such as brainpoolP256r1) would also be reported as P-256. The check has been tested only against chains made in its own tests; see [What a result tells you](#what-a-result-does-and-doesnt-tell-you).
+- **The `--openssl` cross-check makes its own handshake.** openssl's offer differs from `pqsweep`'s browser-like one, and differs between OpenSSL and LibreSSL and between their versions. So a server with both an RSA and an ECDSA certificate may send openssl a different server certificate from the one `pqsweep` was sent. That is reported as `different_cert`, not as an error, and then neither confirms nor contradicts `pqsweep`'s finding. OpenSSL 3's default security level refuses some old endpoints (TLS 1.0 or 1.1, small RSA keys, SHA-1 signatures), which then show as `failed`. So do servers openssl can't negotiate with at all, such as PQ-only servers with a LibreSSL or an OpenSSL older than 3.5. openssl's own configuration (`OPENSSL_CONF`) applies. OpenSSL's help marks `-host` and `-port` "Use -connect instead"; OpenSSL 3.x still accepts them, and the tests would fail if a release stopped doing so. CI runs the cross-check against LibreSSL (macOS) and OpenSSL 3 (Linux and Homebrew), against test servers only; the IPv6 path is tested only where the machine has an IPv6 loopback.
 - **Probes are run from outside the system:** `UPGRADE` for TLS 1.3 without PQ can't distinguish "software too old" from "PQ disabled in a capable stack".
 - **`GOOD` describes this handshake path only:** a browser-like client got PQ on it. Other clients and other load-balancer members may differ. `--all-ips` probes every resolved address.
 - **PQ-only servers:** a server that accepts only pure ML-KEM is `GOOD`, but today's browsers can't connect to it. The reason text says so.

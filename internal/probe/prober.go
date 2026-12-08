@@ -8,8 +8,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -586,6 +588,8 @@ func (s *session) observeLocked(o outcome) {
 		c := certInfo(o.certs[0])
 		s.r.Cert = &c
 		s.r.CertKeys = certKeys(o.certs) // the same handshake's chain
+		sum := sha256.Sum256(o.certs[0].Raw)
+		s.r.CertSHA256 = hex.EncodeToString(sum[:])
 	}
 	if o.certRequested {
 		s.certRequested = true
@@ -871,12 +875,14 @@ func certInfo(c *x509.Certificate) model.Cert {
 		SubjectCN:    c.Subject.CommonName,
 		SANs:         sans,
 		NotAfter:     c.NotAfter.UTC(),
-		PublicKeyAlg: publicKeyAlg(c),
+		PublicKeyAlg: PublicKeyAlg(c),
 		SignatureAlg: c.SignatureAlgorithm.String(),
 	}
 }
 
-func publicKeyAlg(c *x509.Certificate) string {
+// PublicKeyAlg names a certificate's public key algorithm as the output
+// does: "ECDSA-P256", "RSA-2048", "Ed25519".
+func PublicKeyAlg(c *x509.Certificate) string {
 	switch k := c.PublicKey.(type) {
 	case *ecdsa.PublicKey:
 		return "ECDSA-" + strings.ReplaceAll(k.Curve.Params().Name, "-", "") // "ECDSA-P256"

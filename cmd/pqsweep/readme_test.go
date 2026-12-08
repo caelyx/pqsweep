@@ -217,3 +217,31 @@ func TestReadmeExplainsTheP256Check(t *testing.T) {
 		t.Errorf("--fail-on help doesn't list p256-ca:\n%s", usage)
 	}
 }
+
+// The README says what the --openssl cross-check does and doesn't
+// establish, which openssl it runs, and how; the help says the same.
+func TestReadmeExplainsTheOpenSSLCrossCheck(t *testing.T) {
+	for heading, wants := range map[string][]string{
+		"What a result does and doesn't tell you": {"`--openssl`", `what was served`, `(?i)doesn't .*root store`, `path Chrome would build`, `inferred`, `never changes the verdict`},
+		"Install":                      {"`/opt/homebrew/bin/openssl`", "`/usr/local/bin/openssl`", "`/usr/bin/openssl`", `LibreSSL`, "`PATH`", `-q`},
+		"How it works":                 {"`-showcerts`", "`-host`", "`-port`", "`-servername`", `LibreSSL`, `certKeys|same code`, `/dev/null|empty standard input`, `client certificate`, `no grace period`, `underscores`, `different CA certificates`},
+		"Known limitations":            {"`--openssl`", `different server certificate`, `LibreSSL`, `security level`, `PQ-only`, `Use -connect instead`},
+		"Exit status":                  {`naabu or openssl that is running is stopped`},
+		"Output":                       {"`openssl_chain`", "`openssl_result`", "`openssl_detail`", `agrees`, `disagrees`, `different_cert`, `failed`, `only with .--openssl.`},
+		"Performance and large sweeps": {"`--openssl`"},
+	} {
+		section := regexp.MustCompile(`\s+`).ReplaceAllString(readmeSection(t, heading), " ")
+		for _, want := range wants {
+			if !regexp.MustCompile(want).MatchString(section) {
+				t.Errorf("README %q section has no match for %s", heading, want)
+			}
+		}
+	}
+	fs, _, err := parseFlags(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage := fs.Lookup("openssl").Usage; !strings.Contains(usage, "changes no verdict") || !strings.Contains(usage, "not the path Chrome would build") {
+		t.Errorf("--openssl help doesn't say what it doesn't do:\n%s", usage)
+	}
+}

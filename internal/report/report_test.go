@@ -254,7 +254,7 @@ func csvResults() []model.Result {
 
 func TestCSVMatchesGolden(t *testing.T) {
 	var buf bytes.Buffer
-	writeAll(t, NewCSV(&buf, OrderBest), csvResults(), time.Second)
+	writeAll(t, NewCSV(&buf, CSVOptions{Order: OrderBest}), csvResults(), time.Second)
 	checkGolden(t, "report.csv.golden", buf.String())
 }
 

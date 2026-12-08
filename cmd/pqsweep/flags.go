@@ -25,7 +25,7 @@ type flags struct {
 	connectTimeout, timeout                               time.Duration
 	maxHosts                                              uint64
 	quick, force, strict, quiet, verbose, showVersion     bool
-	showUnassessed, noProgress                            bool
+	showUnassessed, noProgress, openssl                   bool
 }
 
 // parseFlags defines the CLI. Back-quoted words in usage strings
@@ -65,6 +65,7 @@ func parseFlags(args []string) (*pflag.FlagSet, flags, error) {
 	fs.DurationVar(&f.timeout, "timeout", probe.DefaultHandshakeTimeout, "give up on a TLS handshake after `DUR`")
 	fs.BoolVar(&f.quick, "quick", false, "same verdict, fewer handshakes: skip probes that can't change it (TLS 1.0/1.1 and spare key-exchange groups are reported not_tested)")
 	fs.StringVar(&f.prescan, "prescan", "", "find open ports first with an external `SCANNER` (naabu)")
+	fs.BoolVar(&f.openssl, "openssl", false, "also fetch each completed endpoint's served certificate chain with openssl s_client (one more connection), and cross-check pqsweep's reading of it; disagreements are noted. It confirms what was served, not the path Chrome would build, and changes no verdict")
 	fs.StringVar(&f.format, "format", "auto", "standard output `MODE`: auto (a table on a terminal, JSON Lines when piped), table, jsonl or csv")
 	fs.StringVarP(&f.jsonl, "jsonl", "o", "", "also write JSON Lines to `FILE`")
 	fs.StringVar(&f.csv, "csv", "", "also write CSV to `FILE`")
@@ -96,6 +97,7 @@ Some features run an external tool, which must be on PATH:
   subfinder  enumerating a domain target (not with --no-enum or host:)
   dnsx       --active
   naabu      --prescan naabu
+  openssl    --openssl (Homebrew's is used first if installed, then PATH's)
 IP addresses, ranges and host names need no external tool.
 `
 
@@ -104,6 +106,7 @@ IP addresses, ranges and host names need no external tool.
 var helpGroups = map[string]string{
 	"file":        "Targets and discovery",
 	"concurrency": "Speed and politeness",
+	"openssl":     "Certificate chains",
 	"format":      "Output",
 }
 

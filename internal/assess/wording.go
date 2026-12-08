@@ -97,3 +97,70 @@ func P256CASummary(n int) string {
 	}
 	return fmt.Sprintf("%d endpoints have an ECDSA P-256 CA key in their certificate chain (Chrome distrust planned %s)", n, ChromeP256Distrust)
 }
+
+// opensslFinding says what openssl's copy of the chain shows about CA
+// keys. It never says "CA key": the README finds the P-256 CA notes by
+// those words.
+var opensslFinding = map[model.CAKeyFinding]string{
+	model.CAKeyNone:            "no CA's key is ECDSA P-256",
+	model.CAKeyIssuing:         "the issuing CA's key is ECDSA P-256",
+	model.CAKeyIssuingInferred: "the issuing CA's key looks ECDSA P-256 (inferred)",
+	model.CAKeyHigher:          "a higher CA's key is ECDSA P-256",
+	model.CAKeyRootInferred:    "the root's key looks ECDSA P-256 (inferred)",
+}
+
+// crossCheckNote is the note for the --openssl cross-check: only when
+// openssl's copy of the chain disagrees with pqsweep's, or it was sent
+// another server certificate. Agreement and failure get no note; the
+// table's summary counts them.
+func crossCheckNote(oc *model.OpenSSLChain) string {
+	if oc == nil || oc.P256CA == nil || oc.ServerKeyP256 == nil || len(oc.Certs) == 0 {
+		return ""
+	}
+	switch oc.Result {
+	case model.OpenSSLDisagrees:
+		var parts []string
+		if oc.P256CA.PQSweep != oc.P256CA.OpenSSL {
+			parts = append(parts, opensslFinding[oc.P256CA.OpenSSL])
+		}
+		if oc.ServerKeyP256.PQSweep != oc.ServerKeyP256.OpenSSL {
+			if oc.ServerKeyP256.OpenSSL == model.Yes {
+				parts = append(parts, "the server key is ECDSA P-256")
+			} else {
+				parts = append(parts, "the server key isn't ECDSA P-256")
+			}
+		}
+		return " · openssl cross-check disagrees: in the chain openssl was sent, " + strings.Join(parts, ", and ")
+	case model.OpenSSLDifferentCert:
+		if oc.ServerKeyP256.PQSweep == model.NotTested {
+			return " · openssl cross-check: pqsweep recorded no server certificate to compare with openssl's (" + oc.Certs[0].PublicKeyAlg + ")"
+		}
+		return " · openssl cross-check: openssl was sent a different server certificate (" + oc.Certs[0].PublicKeyAlg + "), so it can't confirm this chain"
+	}
+	return ""
+}
+
+// CrossCheckSummary is the table's note on the --openssl cross-check of
+// the assessed endpoints (the endpoints that can have a P-256 note):
+// how many agreed, disagreed, were sent another certificate or failed.
+// tool is the openssl version that ran.
+func CrossCheckSummary(tool string, rs []model.Result) string {
+	counts := map[model.OpenSSLResult]int{}
+	for _, r := range rs {
+		if r.OpenSSLChain != nil && r.Status == model.StatusOK && r.Assessment.Tier != model.TierNotAssessed {
+			counts[r.OpenSSLChain.Result]++
+		}
+	}
+	verb := func(n int, one, many string) string {
+		if n == 1 {
+			return fmt.Sprintf("%d %s", n, one)
+		}
+		return fmt.Sprintf("%d %s", n, many)
+	}
+	return "openssl cross-check of the served chains, using " + tool + ": " + strings.Join([]string{
+		verb(counts[model.OpenSSLAgrees], "agrees", "agree"),
+		verb(counts[model.OpenSSLDisagrees], "disagrees", "disagree"),
+		verb(counts[model.OpenSSLDifferentCert], "was sent a different server certificate", "were sent a different server certificate"),
+		verb(counts[model.OpenSSLFailed], "failed", "failed"),
+	}, " · ") + " (details: openssl_chain in JSON Lines; openssl_result and openssl_detail in the CSV)"
+}
