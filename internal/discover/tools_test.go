@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/caelyx/pqsweep/internal/model"
+	"github.com/caelyx/pqsweep/internal/testutil/fakedns"
 )
 
 // fakeTool writes an executable that records its arguments (one per line),
@@ -61,12 +62,93 @@ func TestDNSXBruteForce(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Errorf("names = %v, want %v", names, want)
 	}
-	wantArgs := []string{"-d", "example.com", "-w", "/tmp/words.txt", "-a", "-aaaa", "-auto-wildcard", "-silent", "-json", "-duc", "-r", "127.0.0.1:5353,[::1]:53"}
-	if got := lines(t, argsFile); !slices.Equal(got, wantArgs) {
-		t.Errorf("dnsx args = %v, want %v", got, wantArgs)
+	// The domain and the resolvers are passed in files (TestDNSXArgumentsAreAlwaysFiles).
+	args := lines(t, argsFile)
+	if len(args) != 12 || args[0] != "-d" || args[10] != "-r" {
+		t.Fatalf("dnsx args = %v", args)
+	}
+	args[1], args[11] = "DOMAINS", "RESOLVERS"
+	wantArgs := []string{"-d", "DOMAINS", "-w", "/tmp/words.txt", "-a", "-aaaa", "-auto-wildcard", "-silent", "-json", "-duc", "-r", "RESOLVERS"}
+	if !slices.Equal(args, wantArgs) {
+		t.Errorf("dnsx args = %v, want %v", args, wantArgs)
 	}
 	if _, err := (DNSX{Path: filepath.Join(t.TempDir(), "dnsx"), Resolvers: []string{"127.0.0.1:53"}}).Enumerate(context.Background(), "example.com"); !errors.Is(err, ErrNotInstalled) {
 		t.Errorf("missing dnsx: %v", err)
+	}
+}
+
+// dnsx reads -d, -r and -w as file paths when a file of that name exists,
+// and as the domain, the resolvers or the words themselves otherwise. So
+// the domain and the resolvers are passed in files pqsweep writes, and the
+// wordlist by its absolute path: a file in the current directory named
+// after the domain or the resolvers can't take their place.
+func TestDNSXArgumentsAreAlwaysFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := script(t, "dnsx", `d='`+dir+`'
+while [ $# -gt 0 ]; do
+  case "$1" in
+  -d|-r|-w) echo "$2" > "$d/$1.arg"; if [ -f "$2" ]; then cat "$2" > "$d/$1.file"; fi ;;
+  esac
+  shift
+done
+`)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	for name, body := range map[string]string{"example.com": "victim.test\n", "127.0.0.1:53": "192.0.2.53\n", "words.txt": "www\n"} {
+		if err := os.WriteFile(filepath.Join(cwd, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := DNSX{Path: path, Wordlist: "words.txt", Resolvers: []string{"127.0.0.1:53", "[::1]:5353"}}.Enumerate(context.Background(), "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Errorf("dnsx: %v", err)
+		}
+		return string(b)
+	}
+	for flag, want := range map[string]string{"-d": "example.com\n", "-r": "127.0.0.1:53\n[::1]:5353\n", "-w": "www\n"} {
+		arg := strings.TrimSuffix(read(flag+".arg"), "\n")
+		if !filepath.IsAbs(arg) {
+			t.Errorf("dnsx %s %s: want an absolute path", flag, arg)
+		}
+		if got := read(flag + ".file"); got != want {
+			t.Errorf("dnsx %s %s: the file holds %q, want %q", flag, arg, got, want)
+		}
+		if flag != "-w" {
+			if _, err := os.Stat(arg); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("dnsx %s %s: still there after the run (%v)", flag, arg, err)
+			}
+		}
+	}
+}
+
+// The same with the real dnsx, if REAL_DNSX names its binary: a file in
+// the current directory named after the domain, listing another domain,
+// changes nothing.
+func TestRealDNSXIgnoresAFileNamedAfterTheDomain(t *testing.T) {
+	bin := os.Getenv("REAL_DNSX")
+	if bin == "" {
+		t.Skip("set REAL_DNSX to a dnsx binary to run this")
+	}
+	srv := fakedns.Start(t, fakedns.Zone{
+		"www.example.test": {A: []string{"192.0.2.1"}},
+		"www.victim.test":  {A: []string{"192.0.2.66"}},
+	})
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	for name, body := range map[string]string{"example.test": "victim.test\n", srv.Addr: "192.0.2.53:53\n", "words.txt": "www\n"} {
+		if err := os.WriteFile(filepath.Join(cwd, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var w warnings
+	names, err := DNSX{Path: bin, Wordlist: "words.txt", Resolvers: []string{srv.Addr}, Warn: w.add}.Enumerate(context.Background(), "example.test")
+	if err != nil || !slices.Equal(hostsOf(names), []string{"www.example.test"}) {
+		t.Errorf("names %v, err %v, warnings %q; want www.example.test, found through the given resolver", names, err, w)
 	}
 }
 
@@ -131,5 +213,20 @@ func TestDroppedNameSampleIsEscapedOnce(t *testing.T) {
 	}
 	if strings.Contains(w[0], `\\`) || strings.ContainsAny(w[0], "\x1b\x07\u202e") {
 		t.Errorf("warning = %q; want single backslashes and no raw control characters", w[0])
+	}
+}
+
+// naabu uploads its results to ProjectDiscovery's cloud when
+// ENABLE_CLOUD_UPLOAD is true in its environment, so no tool is run with
+// it on, whatever pqsweep's own environment says.
+func TestToolsAreRunWithCloudUploadOff(t *testing.T) {
+	t.Setenv("ENABLE_CLOUD_UPLOAD", "true")
+	seen := filepath.Join(t.TempDir(), "env")
+	body := `echo "${ENABLE_CLOUD_UPLOAD-unset}" >> '` + seen + "'\n"
+	Subfinder{Path: script(t, "subfinder", body)}.Enumerate(context.Background(), "example.com")
+	DNSX{Path: script(t, "dnsx", body), Wordlist: "w", Resolvers: []string{"127.0.0.1:53"}}.Enumerate(context.Background(), "example.com")
+	Naabu{Path: script(t, "naabu", body)}.Open(context.Background(), []netip.AddrPort{netip.MustParseAddrPort("10.0.0.1:443")})
+	if got := lines(t, seen); !slices.Equal(got, []string{"false", "false", "false"}) {
+		t.Errorf("ENABLE_CLOUD_UPLOAD as subfinder, dnsx and naabu saw it: %q; want false for each", got)
 	}
 }

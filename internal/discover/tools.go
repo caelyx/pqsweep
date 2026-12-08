@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -91,18 +93,44 @@ func lookTool(path, name, hint string) (string, error) {
 	return bin, nil
 }
 
+// tempList writes lines to a new temporary file, readable only by the
+// user, and returns its absolute path; the caller removes it. A tool given
+// this path can only read it as the file it is.
+func tempList(pattern string, lines []string) (string, error) {
+	f, err := os.CreateTemp("", pattern)
+	if err != nil {
+		return "", err
+	}
+	w := bufio.NewWriter(f)
+	for _, l := range lines {
+		w.WriteString(l + "\n")
+	}
+	path, aerr := filepath.Abs(f.Name())
+	if err := errors.Join(w.Flush(), f.Close(), aerr); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return path, nil
+}
+
 // noUpdateCheck is passed to every tool on every run: without it each
 // invocation (for naabu, one per port) calls api.pdtm.sh with the OS,
 // architecture, tool version and a machine-id hash.
 const noUpdateCheck = "-duc"
 
+// noCloudUpload is added to every tool's environment, overriding any
+// setting inherited from pqsweep's: naabu (v2.8.0) uploads its results to
+// ProjectDiscovery's cloud when ENABLE_CLOUD_UPLOAD is true.
+const noCloudUpload = "ENABLE_CLOUD_UPLOAD=false"
+
 // runTool runs an external tool, passing each line of its standard output
-// to onLine as it arrives (lines may be any length); onLine reports whether
-// it could read the line. Cancelling ctx kills the tool's whole process
-// group, so a child process can't keep it alive. A failure includes the end
-// of the tool's stderr. If the tool succeeds but printed lines onLine
-// couldn't read, that is an error too: the output format isn't the one the
-// adapter was written for, so whatever was read can't be trusted.
+// to onLine as it arrives (lines up to maxLineLen long; a longer one counts
+// as unreadable); onLine reports whether it could read the line. Cancelling
+// ctx kills the tool's whole process group, so a child process can't keep
+// it alive. A failure includes the end of the tool's stderr. If the tool
+// succeeds but printed lines onLine couldn't read, that is an error too:
+// the output format isn't the one the adapter was written for, so whatever
+// was read can't be trusted.
 //
 // A tool can exit 0 having only written a warning (dnsx does when every
 // query failed), so on success whatever it wrote to stderr goes to warn.
@@ -112,6 +140,7 @@ func runTool(ctx context.Context, path, name, hint string, warn func(string), on
 		return err
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = append(os.Environ(), noCloudUpload) // the last setting of a variable wins
 	cmd.SysProcAttr = extool.ProcAttr()
 	cmd.Cancel = func() error { return extool.KillGroup(cmd.Process.Pid) }
 	cmd.WaitDelay = extool.WaitDelay
@@ -130,13 +159,24 @@ func runTool(ctx context.Context, path, name, hint string, warn func(string), on
 	}
 	br := bufio.NewReader(stdout)
 	unread, sample := 0, ""
+	var line []byte
+	overlong := false
 	for {
-		line, rerr := br.ReadBytes('\n')
-		if l := bytes.TrimSpace(line); len(l) > 0 && !onLine(l) {
+		chunk, rerr := br.ReadSlice('\n')
+		if len(line)+len(chunk) > maxLineLen {
+			overlong = true // keep reading to the end of the line, but not keeping it
+		} else if !overlong {
+			line = append(line, chunk...)
+		}
+		if rerr == bufio.ErrBufferFull {
+			continue
+		}
+		if l := bytes.TrimSpace(line); overlong || len(l) > 0 && !onLine(l) {
 			if unread++; unread == 1 {
 				sample = extool.Sanitise(string(l[:min(len(l), 4*sampleLen)]), sampleLen)
 			}
 		}
+		line, overlong = line[:0], false
 		if rerr != nil {
 			break
 		}
@@ -171,6 +211,11 @@ const (
 	warningLines = 3
 	failureLines = 8
 )
+
+// maxLineLen caps a line of a tool's output: a longer one is counted as
+// unreadable rather than held in memory. Records are far shorter, though
+// one tens of kilobytes long is still read.
+const maxLineLen = 1 << 20
 
 // sampleLen is how much of an unreadable line an error quotes.
 const sampleLen = 120

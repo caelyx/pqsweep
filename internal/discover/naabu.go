@@ -6,10 +6,8 @@ package discover
 // the user didn't ask for.
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"math"
 	"net/netip"
 	"os"
@@ -63,20 +61,17 @@ func (n Naabu) Open(ctx context.Context, eps []netip.AddrPort) (map[netip.AddrPo
 }
 
 func (n Naabu) scan(ctx context.Context, hosts []netip.Addr, port uint16, found func(netip.AddrPort)) error {
-	list, err := os.CreateTemp("", "pqsweep-naabu-*.txt")
+	addrs := make([]string, len(hosts))
+	for i, h := range hosts {
+		addrs[i] = h.String()
+	}
+	list, err := tempList("pqsweep-naabu-*.txt", addrs)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(list.Name())
-	w := bufio.NewWriter(list)
-	for _, h := range hosts {
-		w.WriteString(h.String() + "\n")
-	}
-	if err := errors.Join(w.Flush(), list.Close()); err != nil {
-		return err
-	}
+	defer os.Remove(list)
 
-	args := []string{"-list", list.Name(), "-p", strconv.Itoa(int(port)), "-s", "c", "-json", "-silent", noUpdateCheck}
+	args := []string{"-list", list, "-p", strconv.Itoa(int(port)), "-s", "c", "-json", "-silent", noUpdateCheck}
 	if n.Rate > 0 {
 		args = append(args, "-rate", strconv.Itoa(int(math.Ceil(n.Rate)))) // naabu rejects 0
 	}
