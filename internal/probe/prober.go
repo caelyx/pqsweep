@@ -192,6 +192,9 @@ type session struct {
 	// refusal (see refusal), so it can't show classical key exchange
 	// refused.
 	oddRefusal bool
+	// largerAnswered: a group probe with a ClientHello larger than the
+	// browser-like one was answered (see reviewIntolerance).
+	largerAnswered bool
 }
 
 // run is the probe sequence:
@@ -341,18 +344,14 @@ func (s *session) browserLikeAccepted(p1 outcome) (outcome, uint16, bool) {
 // probes contradict: if a probe with a ClientHello larger than the
 // browser-like one was answered (accepted, or refused with an alert), the
 // path passes ClientHellos of that size, so size isn't why the browser-like
-// handshake failed.
+// handshake failed. Only probes that were sent count: groups set "no"
+// because TLS 1.3 was ruled out say nothing about the path.
 func (s *session) reviewIntolerance() {
-	if s.r.Flags.LargeClientHelloIntolerance != model.Yes {
+	if s.r.Flags.LargeClientHelloIntolerance != model.Yes || !s.largerAnswered {
 		return
 	}
-	for _, g := range PQGroups() {
-		if t := s.r.PQ.Groups[g.Name]; g.largerThanBrowserLike() && (t == model.Yes || t == model.No) {
-			s.r.Flags.LargeClientHelloIntolerance = model.Inconclusive
-			s.noteUnsure(browserLikeLabel, s.p1Cause)
-			return
-		}
-	}
+	s.r.Flags.LargeClientHelloIntolerance = model.Inconclusive
+	s.noteUnsure(browserLikeLabel, s.p1Cause)
 }
 
 // groupTasks returns the PQ group probes as tasks, recording the results
@@ -404,7 +403,13 @@ func (s *session) groupTasks(p1 outcome, negotiated uint16) []func() {
 // probeGroup tests one PQ group with a TLS 1.3-only, single-group offer.
 func (s *session) probeGroup(g Group) {
 	o, err := s.try(g.Engine, attempt{minVersion: tls.VersionTLS13, maxVersion: tls.VersionTLS13, groups: []tls.CurveID{g.ID}})
-	s.setGroup(g, s.tls13Result(g.Name, o, err, g.Engine))
+	result := s.tls13Result(g.Name, o, err, g.Engine)
+	if g.largerThanBrowserLike() && (result == model.Yes || result == model.No) {
+		s.mu.Lock()
+		s.largerAnswered = true
+		s.mu.Unlock()
+	}
+	s.setGroup(g, result)
 }
 
 // anyGroupYes reports whether some PQ group is already known supported.
