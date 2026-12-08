@@ -272,3 +272,78 @@ func TestRealOpenSSLClientCertificateRequired(t *testing.T) {
 		}
 	})
 }
+
+// A server can send application data as soon as the handshake is done,
+// and s_client prints it after its handshake report. Certificates in it
+// weren't served in the handshake, so they aren't part of openssl's chain,
+// even in data that imitates the chain section. (With TLS 1.3 the data
+// can only follow the client's Finished, so whether openssl reads it
+// before it stops is a race; TestOnlyTheChainSectionIsRead doesn't
+// depend on it.)
+func TestRealOpenSSLIgnoresCertificatesSentAfterTheHandshake(t *testing.T) {
+	eachTool(t, func(t *testing.T, tool Tool) {
+		full := fx.ChainCert(t, elliptic.P256(), elliptic.P384()) // a P-256 issuing CA
+		leafOnly := tls.Certificate{Certificate: full.Certificate[:1], PrivateKey: full.PrivateKey}
+		issuer := parsed(t, tls.Certificate{Certificate: full.Certificate[1:2]})[0]
+		_, decoy := selfSigned(t, "decoy, not served")
+		for name, v := range map[string]uint16{"TLS 1.3": tls.VersionTLS13, "TLS 1.2": tls.VersionTLS12} {
+			t.Run(name, func(t *testing.T) {
+				ln := fx.Listen(t)
+				fx.ServeConns(ln, func(c net.Conn) {
+					hc := &holdingConn{Conn: c}
+					tc := tls.Server(hc, &tls.Config{Certificates: []tls.Certificate{leafOnly}, MinVersion: v, MaxVersion: v})
+					if tc.Handshake() == nil {
+						tc.Write([]byte("\nCertificate chain\n" + pemOf(issuer) + pemOf(decoy) + "---\n"))
+						hc.flush()
+						tc.Read(make([]byte, 1))
+					}
+				})
+				ep := endpoint(t, ln.Addr().String())
+				r := realChecker(tool).Check(context.Background(), ep, ownRecord(parsed(t, leafOnly)))
+				oc := r.OpenSSLChain
+				if oc.Result != model.OpenSSLAgrees || len(oc.Certs) != 1 {
+					t.Errorf("result %s (%s), %d certificates; want agrees on the 1 served in the handshake", oc.Result, deref(oc.Error), len(oc.Certs))
+				}
+			})
+		}
+	})
+}
+
+// A name with a line break and "---" in it can't end the chain section
+// early: openssl escapes the line break.
+func TestRealOpenSSLNameCantEndTheChain(t *testing.T) {
+	eachTool(t, func(t *testing.T, tool Tool) {
+		chain := parsed(t, fx.ChainCert(t, elliptic.P256(), elliptic.P384()))
+		key, leaf := selfSigned(t, "evil\n---\n")
+		cert := tls.Certificate{Certificate: [][]byte{leaf.Raw, chain[1].Raw}, PrivateKey: key}
+		ep := endpoint(t, fx.GoServer(t, &tls.Config{Certificates: []tls.Certificate{cert}}))
+		r := realChecker(tool).Check(context.Background(), ep, ownRecord(parsed(t, cert)))
+		if oc := r.OpenSSLChain; oc.Result != model.OpenSSLAgrees || len(oc.Certs) != 2 {
+			t.Errorf("result %s (%s), %d certificates; want agrees on the 2 served", oc.Result, deref(oc.Error), len(oc.Certs))
+		}
+	})
+}
+
+// holdingConn holds back what is written until the next read, or flush:
+// the server's last handshake message then reaches openssl in the same
+// segment as the application data after it, so openssl reads that data
+// before it notices that its standard input is empty and stops.
+type holdingConn struct {
+	net.Conn
+	held []byte
+}
+
+func (h *holdingConn) Write(p []byte) (int, error) { h.held = append(h.held, p...); return len(p), nil }
+
+func (h *holdingConn) Read(p []byte) (int, error) {
+	if err := h.flush(); err != nil {
+		return 0, err
+	}
+	return h.Conn.Read(p)
+}
+
+func (h *holdingConn) flush() error {
+	_, err := h.Conn.Write(h.held)
+	h.held = nil
+	return err
+}

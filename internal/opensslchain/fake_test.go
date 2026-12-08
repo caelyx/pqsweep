@@ -233,6 +233,31 @@ func TestBothOutputStylesAreRead(t *testing.T) {
 	}
 }
 
+// Only the certificates in openssl's "Certificate chain" section are
+// read: s_client prints whatever application data the server sends after
+// the handshake, and a certificate in it wasn't served in the handshake,
+// even if the data imitates the section.
+func TestOnlyTheChainSectionIsRead(t *testing.T) {
+	full := parsed(t, fx.ChainCert(t, elliptic.P256(), elliptic.P384()))
+	leaf := full[:1]
+	decoy := issueNamed(t, "decoy, not served")
+	appData := "\n" + pemOf(full[1]) + "Certificate chain\n" + pemOf(decoy) + "---\n"
+	for name, out := range map[string]string{"OpenSSL": openSSLStyle(leaf), "LibreSSL": libreSSLStyle(leaf)} {
+		t.Run(name, func(t *testing.T) {
+			r := printing(t, out+appData).checker(Options{}).Check(context.Background(), v4, ownRecord(leaf))
+			oc := r.OpenSSLChain
+			if oc.Result != model.OpenSSLAgrees || len(oc.Certs) != 1 || oc.Certs[0].SHA256 != fingerprint(leaf[0]) {
+				t.Errorf("result %s (%s), %d certificates; want agrees on the leaf alone", oc.Result, deref(oc.Error), len(oc.Certs))
+			}
+		})
+	}
+	// Certificates outside a chain section aren't a chain.
+	r := printing(t, "CONNECTED(00000003)\n---\n"+pemOf(leaf[0])).checker(Options{}).Check(context.Background(), v4, ownRecord(leaf))
+	if oc := r.OpenSSLChain; oc.Result != model.OpenSSLFailed || !strings.Contains(deref(oc.Error), "no certificates") {
+		t.Errorf("result %s (%s); want failed: no certificates", oc.Result, deref(oc.Error))
+	}
+}
+
 // The comparison: the same certificate and the same findings agree; the
 // same certificate with other findings disagrees; another certificate
 // can't be compared.
@@ -299,7 +324,7 @@ func TestFailures(t *testing.T) {
 			"openssl exited with status 1: boom"},
 		{"no certificates", `echo 'CONNECTED(00000003)'; echo '---'; echo 'no peer certificate available'`, "", "openssl's output had no certificates"},
 		{"malformed PEM", `cat "$d/out"`, badBase64, "openssl's output had no certificates"},
-		{"a block that isn't a certificate", `cat "$d/out"`, notACert, "openssl printed a certificate that couldn't be parsed"},
+		{"a block that isn't a certificate", `cat "$d/out"`, "Certificate chain\n" + notACert + "---\n", "openssl printed a certificate that couldn't be parsed"},
 		{"killed by a signal", `kill -9 $$`, "", "openssl was killed"},
 	}
 	for _, c := range cases {

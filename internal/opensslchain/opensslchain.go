@@ -336,15 +336,16 @@ func (c *capped) Write(p []byte) (int, error) {
 func (c *capped) exceeded() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.full }
 func (c *capped) bytes() []byte  { c.mu.Lock(); defer c.mu.Unlock(); return c.buf.Bytes() }
 
-// certificates reads the CERTIFICATE PEM blocks in openssl's output, in
-// order, at most probe.MaxChainCerts of them. Everything else, including
-// the names openssl prints in its own format (which differs between
-// OpenSSL and LibreSSL), is ignored.
+// certificates reads the CERTIFICATE PEM blocks in the chain section of
+// openssl's output (chainSection), in order, at most probe.MaxChainCerts
+// of them. Everything else, including the names openssl prints in its own
+// format (which differs between OpenSSL and LibreSSL), is ignored.
 func certificates(out []byte) ([]*x509.Certificate, error) {
 	var chain []*x509.Certificate
+	section := chainSection(out)
 	for len(chain) < probe.MaxChainCerts {
 		var block *pem.Block
-		block, out = pem.Decode(out)
+		block, section = pem.Decode(section)
 		if block == nil {
 			break
 		}
@@ -361,6 +362,31 @@ func certificates(out []byte) ([]*x509.Certificate, error) {
 		return nil, errors.New("openssl's output had no certificates")
 	}
 	return chain, nil
+}
+
+// chainSection is the part of s_client's output that holds the chain the
+// server sent in the handshake: the lines after the first line that is
+// exactly "Certificate chain", up to the next line that is exactly "---".
+// OpenSSL and LibreSSL both print it so, as soon as the handshake is done.
+// Nothing after it is read: s_client goes on to print whatever the server
+// sends once the handshake is done, and certificates in that weren't
+// served in the handshake. openssl escapes line breaks in the names it
+// prints, so a name can't end the section early.
+func chainSection(out []byte) []byte {
+	var section []byte
+	in := false
+	for line := range bytes.Lines(out) {
+		l := string(bytes.TrimRight(line, "\r\n"))
+		switch {
+		case !in:
+			in = l == "Certificate chain"
+		case l == "---":
+			return section
+		default:
+			section = append(section, line...)
+		}
+	}
+	return section
 }
 
 // maxName caps a subject or issuer as recorded: names are server-supplied
