@@ -298,6 +298,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		IncludeOutOfScope: f.includeOutOfScope,
 		AllIPs:            f.allIPs,
 		OnResolve:         func(n int) { live.Stage("resolving " + report.FormatCount(uint64(n)) + " names") },
+		Warn:              func(msg string) { log.Warn(msg) },
 	})
 	if errors.Is(err, pipeline.ErrTooLarge) {
 		return refuse(err)

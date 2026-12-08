@@ -123,3 +123,22 @@ func TestSuspectGroupInsideScopeEndToEnd(t *testing.T) {
 		}
 	}
 }
+
+// A resolver that answers names that can't exist: names resolving to its
+// answer are intercepted and not probed, and the operator is told.
+func TestResolverThatAnswersEverythingEndToEnd(t *testing.T) {
+	dns := fakedns.Start(t, fakedns.Zone{"*": {A: []string{"127.0.0.1"}}})
+	resolvers := writeFile(t, "resolvers.txt", dns.Addr+"\n", 0o600)
+	o := invoke(t, invocation{args: []string{"--resolvers", resolvers, "-p", "1", "www.example.test"}})
+	if o.code != exitNothingAssessed {
+		t.Fatalf("exit %d; stderr %s", o.code, o.stderr)
+	}
+	r := records(t, o.stdout)["www.example.test"]
+	if r.Status != model.StatusIntercepted || r.Probes != 0 ||
+		!strings.Contains(r.Assessment.Reason, "for a made-up name that can't exist, so it wasn't probed") {
+		t.Errorf("record: %s, %d probes, %q", r.Status, r.Probes, r.Assessment.Reason)
+	}
+	if !strings.Contains(o.stderr, "it answers names that don't exist") {
+		t.Errorf("stderr lacks the warning:\n%s", o.stderr)
+	}
+}

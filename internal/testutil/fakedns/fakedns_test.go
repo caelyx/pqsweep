@@ -1,6 +1,7 @@
 package fakedns
 
 import (
+	"context"
 	"errors"
 	"net"
 	"syscall"
@@ -40,4 +41,35 @@ func TestListenGivesUpAfterRepeatedFailures(t *testing.T) {
 	if !errors.Is(err, syscall.EADDRINUSE) || n != listenAttempts {
 		t.Errorf("listen = %v after %d attempts, want EADDRINUSE after %d", err, n, listenAttempts)
 	}
+}
+
+// "*.example.test" answers any name under example.test with no records
+// of its own (wildcard DNS); "*" answers every name (a resolver that
+// answers names that don't exist).
+func TestWildcards(t *testing.T) {
+	s := Start(t, Zone{
+		"*.example.test":   {A: []string{"192.0.2.9"}},
+		"www.example.test": {A: []string{"192.0.2.1"}},
+	})
+	r := resolverFor(s)
+	for name, want := range map[string]string{"www.example.test": "192.0.2.1", "zz.example.test": "192.0.2.9", "a.b.example.test": "192.0.2.9"} {
+		got, err := r.LookupHost(context.Background(), name)
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Errorf("%s: %v %v; want %s", name, got, err, want)
+		}
+	}
+	if _, err := r.LookupHost(context.Background(), "other.test"); err == nil {
+		t.Error("a name outside the wildcard resolved")
+	}
+	all := resolverFor(Start(t, Zone{"*": {A: []string{"203.0.113.9"}}}))
+	if got, err := all.LookupHost(context.Background(), "qwzxkjvbn"); err != nil || got[0] != "203.0.113.9" {
+		t.Errorf("catch-all: %v %v", got, err)
+	}
+}
+
+func resolverFor(s *Server) *net.Resolver {
+	return &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, s.Addr)
+	}}
 }

@@ -15,7 +15,10 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// Zone maps lower-case names (no trailing dot) to records.
+// Zone maps lower-case names (no trailing dot) to records. "*.example.test"
+// answers any name under example.test that has no records of its own, as
+// wildcard DNS does; "*" answers every name, as a resolver that answers
+// names that don't exist does.
 type Zone map[string]Records
 
 // Records for one name. CNAME, if set, is followed for address queries.
@@ -134,7 +137,7 @@ func (s *Server) answer(query []byte) []byte {
 
 	rh := dnsmessage.Header{ID: h.ID, Response: true, Authoritative: true, RecursionAvailable: true}
 	var answers []dnsmessage.Resource
-	rec, ok := s.zone[name]
+	rec, ok := s.lookup(name)
 	switch {
 	case !ok:
 		rh.RCode = dnsmessage.RCodeNameError
@@ -166,8 +169,28 @@ func (s *Server) answer(query []byte) []byte {
 	return out
 }
 
+// lookup finds name's records: its own, else the nearest wildcard above
+// it, else the catch-all.
+func (s *Server) lookup(name string) (Records, bool) {
+	if rec, ok := s.zone[name]; ok {
+		return rec, true
+	}
+	for rest := name; ; {
+		_, parent, ok := strings.Cut(rest, ".")
+		if !ok {
+			break
+		}
+		if rec, ok := s.zone["*."+parent]; ok {
+			return rec, true
+		}
+		rest = parent
+	}
+	rec, ok := s.zone["*"]
+	return rec, ok
+}
+
 func (s *Server) records(name string, qt dnsmessage.Type, depth int) []dnsmessage.Resource {
-	rec, ok := s.zone[name]
+	rec, ok := s.lookup(name)
 	if !ok || depth > 8 {
 		return nil
 	}

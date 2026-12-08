@@ -88,6 +88,11 @@ type NameOptions struct {
 	// OnResolve, if set, is told how many names are about to be resolved
 	// (for the progress display).
 	OnResolve func(names int)
+	// MadeUpLabel returns a random label for the made-up-name checks
+	// (randomLabel if nil).
+	MadeUpLabel func() string
+	// Warn, if set, receives warnings for the operator.
+	Warn func(string)
 }
 
 // name is one host to resolve, merged across every target that produced it.
@@ -96,6 +101,7 @@ type name struct {
 	inputs   []string
 	asserted bool         // typed by the user (an FQDN or an enumeration apex)
 	source   model.Source // enumerator, for derived names
+	domain   string       // the enumerated domain it was found under, for derived names
 	ports    []uint16
 	hasPort  map[uint16]bool // the ports in ports
 }
@@ -152,6 +158,9 @@ func PlanNames(ctx context.Context, ts []model.Target, o NameOptions) ([]Job, er
 		}
 		for _, n := range found {
 			add(n.Host, t.Input, false, n.Source, portsFor(t))
+			if names[n.Host].domain == "" {
+				names[n.Host].domain = t.Name
+			}
 		}
 	}
 
@@ -164,9 +173,13 @@ func PlanNames(ctx context.Context, ts []model.Target, o NameOptions) ([]Job, er
 		return nil, fmt.Errorf("%w: %d names on their ports make %d endpoints, more than the %d that can be planned from names in one run (they are held in memory, and --force doesn't lift this); use fewer ports or split the targets",
 			ErrTooLarge, len(names), planned, MaxNameEndpoints)
 	}
-	if o.OnResolve != nil && len(hosts) > 0 {
+	if len(hosts) == 0 {
+		return nil, nil
+	}
+	if o.OnResolve != nil {
 		o.OnResolve(len(hosts))
 	}
+	checks := checkMadeUpNames(ctx, o, slices.Sorted(maps.Keys(enumerated)))
 	lookups := make([]discover.Lookup, len(hosts))
 	var g errgroup.Group
 	g.SetLimit(discover.DefaultConcurrency)
@@ -179,9 +192,16 @@ func PlanNames(ctx context.Context, ts []model.Target, o NameOptions) ([]Job, er
 	g.Wait()
 
 	var jobs []Job
+	dropped := map[string]int{}
 	for i, h := range hosts {
-		jobs = append(jobs, nameJobs(names[h], lookups[i], o)...)
+		n := names[h]
+		if !n.asserted && n.source == model.SourceDNSX && checks.onlyWildcard(n.domain, lookups[i]) {
+			dropped[n.domain]++ // found only because it resolves, and so does every name there
+			continue
+		}
+		jobs = append(jobs, nameJobs(n, lookups[i], o, checks)...)
 	}
+	checks.warn(o, dropped)
 	return interleaveByIP(jobs), nil
 }
 
@@ -211,7 +231,7 @@ func interleaveByIP(jobs []Job) []Job {
 	return out
 }
 
-func nameJobs(n *name, l discover.Lookup, o NameOptions) []Job {
+func nameJobs(n *name, l discover.Lookup, o NameOptions, checks madeUpChecks) []Job {
 	source := n.source
 	if n.asserted {
 		source = model.SourceInput
@@ -273,6 +293,11 @@ func nameJobs(n *name, l discover.Lookup, o NameOptions) []Job {
 				}
 			default:
 				b.Scope, b.Status = model.ScopeOut, model.StatusSkippedOutOfScope
+			}
+			// Evidence that the answer isn't the name's own: never
+			// probed, whatever the scope said.
+			if ic := checks.interception(a, o.Scope); ic != nil {
+				b.Status, b.Error, b.Interception = model.StatusIntercepted, nil, ic
 			}
 			jobs = append(jobs, Job{Endpoint: ep, Base: b})
 		}
