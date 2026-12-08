@@ -68,3 +68,20 @@ func TestThirdPartyNoticesCarryEveryLinkedLicence(t *testing.T) {
 		}
 	}
 }
+
+// Every external program pqsweep runs is named where the notices and the
+// security policy list them: they aren't distributed with pqsweep, and
+// their vulnerabilities are reported to their own projects.
+func TestExternalProgramsAreListed(t *testing.T) {
+	for _, file := range []string{"THIRD_PARTY_NOTICES.md", "SECURITY.md"} {
+		raw, err := os.ReadFile("../../" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range []string{"subfinder", "dnsx", "naabu", "openssl"} {
+			if !strings.Contains(string(raw), tool) {
+				t.Errorf("%s doesn't name %s", file, tool)
+			}
+		}
+	}
+}
