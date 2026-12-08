@@ -424,8 +424,8 @@ func (s *session) anyGroupYes() bool {
 //
 // With --quick lower versions are probed only when they can
 // change the verdict: not at all if P1 (or P1b) negotiated TLS ≤ 1.2 or a
-// classical TLS 1.3 group, since the maximum version and classical
-// acceptance are then known; otherwise one sequential task tries TLS 1.2,
+// classical TLS 1.3 group, or P1b was accepted, since the maximum version
+// and classical acceptance are then known; otherwise one sequential task tries TLS 1.2,
 // 1.1 and 1.0 in turn until one is accepted, which settles both exactly as
 // a full scan would.
 func (s *session) versionTasks(p1 outcome, negotiated uint16) []func() {
@@ -442,7 +442,7 @@ func (s *session) versionTasks(p1 outcome, negotiated uint16) []func() {
 		}
 		return tasks
 	}
-	if classicalKnown(p1, negotiated) {
+	if classicalKnown(p1, negotiated) || s.p1bAccepted {
 		return nil
 	}
 	return []func(){func() {
@@ -485,8 +485,12 @@ func classicalKnown(p1 outcome, negotiated uint16) bool {
 func (s *session) classicalAcceptance(p1 outcome, negotiated uint16) {
 	r := &s.r
 	switch {
-	case negotiated != 0 && !isPQ(p1.group) && (p1.accepted() || s.p1bAccepted):
-		r.PQ.ClassicalAccepted = model.Yes // P1 or P1b got a classical group
+	case s.p1bAccepted:
+		// P1b offers only classical groups, so whatever the browser-like
+		// retry then negotiated, classical key exchange was accepted.
+		r.PQ.ClassicalAccepted = model.Yes
+	case negotiated != 0 && !isPQ(p1.group) && p1.accepted():
+		r.PQ.ClassicalAccepted = model.Yes // P1 got a classical group
 	case s.anyLowerVersion():
 		r.PQ.ClassicalAccepted = model.Yes // TLS ≤ 1.2 is classical by definition
 	default:
