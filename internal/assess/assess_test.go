@@ -328,6 +328,7 @@ func TestFailOn(t *testing.T) {
 	red := model.Result{Assessment: model.Assessment{Tier: model.TierUpgrade}}
 	legacy := model.Result{Assessment: model.Assessment{Tier: model.TierGood}, Flags: model.Flags{LegacyTLS: yes}}
 	grey := model.Result{Assessment: model.Assessment{Tier: model.TierNotAssessed}}
+	greyLegacy := model.Result{Assessment: model.Assessment{Tier: model.TierNotAssessed}, Flags: model.Flags{LegacyTLS: yes}}
 
 	cases := []struct {
 		spec string
@@ -345,7 +346,8 @@ func TestFailOn(t *testing.T) {
 		{"amber,legacy", legacy, true},
 		{" red , legacy ", red, true},
 		{"red", grey, false},
-		{"reconfigure", amber, true}, // tier names work too
+		{"legacy", greyLegacy, false}, // never met by an unassessed endpoint
+		{"reconfigure", amber, true},  // tier names work too
 		{"upgrade", red, true},
 		{"upgrade", amber, false},
 	}
@@ -482,6 +484,21 @@ func TestFailOnP256CA(t *testing.T) {
 	_, err := ParseFailOn("nonsense")
 	if err == nil || !strings.Contains(err.Error(), "p256-ca") {
 		t.Errorf("ParseFailOn error %v; want it to list p256-ca", err)
+	}
+}
+
+// An endpoint whose PQ probes didn't complete is NOT_ASSESSED even though
+// its status is ok, so it doesn't meet --fail-on legacy, whatever its TLS
+// versions.
+func TestFailOnLegacyIgnoresAnInconclusiveEndpoint(t *testing.T) {
+	r := build(spec{defaultGroup: "X25519", groups: map[string]model.TriState{"SecP256r1MLKEM768": inc}, classical: yes, v13: yes, v10: yes, legacy: yes})
+	r.Assessment = Assess(r)
+	if r.Assessment.Tier != model.TierNotAssessed || r.Flags.LegacyTLS != yes {
+		t.Fatalf("tier %s, legacy_tls %s; want NOT_ASSESSED with TLS 1.0 enabled", r.Assessment.Tier, r.Flags.LegacyTLS)
+	}
+	f, _ := ParseFailOn("legacy")
+	if f.Triggered(r) {
+		t.Errorf("--fail-on legacy is met by a NOT_ASSESSED endpoint (%q)", r.Assessment.Reason)
 	}
 }
 

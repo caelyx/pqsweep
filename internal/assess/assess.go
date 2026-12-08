@@ -303,14 +303,15 @@ func ParseFailOn(s string) (FailOn, error) {
 // TLS 1.0/1.1 checks even under --quick.
 func (f FailOn) Legacy() bool { return f.legacy }
 
-// Triggered reports whether r meets any of the conditions.
+// Triggered reports whether r meets any of the conditions. Apart from
+// intercepted, none is met by an endpoint that wasn't assessed.
 func (f FailOn) Triggered(r model.Result) bool {
 	t := r.Assessment.Tier
 	return (f.amber && (t == model.TierReconfigure || t == model.TierUpgrade)) ||
 		(f.red && t == model.TierUpgrade) ||
 		// An intercepted endpoint's TLS versions are the block page's, not
-		// the name's.
-		(f.legacy && r.Flags.LegacyTLS == model.Yes && r.Status != model.StatusIntercepted) ||
+		// the name's; an inconclusive one's are true, but it has no verdict.
+		(f.legacy && r.Flags.LegacyTLS == model.Yes && t != model.TierNotAssessed) ||
 		(f.p256CA && HasP256CA(r)) ||
 		(f.intercepted && r.Status == model.StatusIntercepted)
 }
