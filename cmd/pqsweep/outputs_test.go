@@ -196,3 +196,40 @@ func TestUnwritableOutputIsRefusedBeforeAnyWork(t *testing.T) {
 		t.Error("subfinder was run before the output path was checked")
 	}
 }
+
+// The prescan is still part of planning: a naabu that fails, or a Ctrl-C
+// while it runs, ends the run before anything is probed, and leaves the
+// results of an earlier run where they were.
+func TestRunEndedInThePrescanKeepsExistingOutputFiles(t *testing.T) {
+	for name, script := range map[string]string{
+		"naabu fails":            "echo 'no raw sockets' >&2\nexit 1\n",
+		"interrupted in prescan": "sleep 5\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			toolOnPath(t, "naabu", script)
+			dir := t.TempDir()
+			jsonl, csvPath := filepath.Join(dir, "out.jsonl"), filepath.Join(dir, "out.csv")
+			const precious = "precious results\n"
+			for _, p := range []string{jsonl, csvPath} {
+				if err := os.WriteFile(p, []byte(precious), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if strings.HasPrefix(name, "interrupted") {
+				time.AfterFunc(300*time.Millisecond, cancel)
+			}
+			o := invoke(t, invocation{ctx: ctx, args: []string{"--prescan", "naabu", "--jsonl", jsonl, "--csv", csvPath,
+				closedLoopbackPort(t)}})
+			if o.code != exitAborted {
+				t.Fatalf("exit %d, stderr %q; want %d", o.code, o.stderr, exitAborted)
+			}
+			for _, p := range []string{jsonl, csvPath} {
+				if b, _ := os.ReadFile(p); string(b) != precious {
+					t.Errorf("%s after a run that ended in the prescan = %q, want it untouched", filepath.Base(p), b)
+				}
+			}
+		})
+	}
+}
