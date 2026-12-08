@@ -73,8 +73,10 @@ func invisibleFiller(r rune) bool {
 // Sanitised returns r with SafeText applied to every field a peer, DNS or
 // an external tool can fill: the error and its cause, the names, the CNAME
 // chain, the certificate's subject, issuer and SANs, and everything the --openssl
-// cross-check recorded. Inputs stay as the operator typed them. r itself
-// isn't changed.
+// cross-check recorded. The inputs get it too: a target can carry
+// characters that name parsing drops (a zero-width space, a soft hyphen),
+// and a targets file is often someone else's list. Printable inputs stay
+// as typed. r itself isn't changed.
 func (r Result) Sanitised() Result {
 	safe := func(p *string) *string {
 		if p == nil || SafeText(*p) == *p {
@@ -93,6 +95,7 @@ func (r Result) Sanitised() Result {
 		}
 		return out
 	}
+	r.Inputs = safeAll(r.Inputs)
 	r.FQDN, r.SNI, r.Error = safe(r.FQDN), safe(r.SNI), safe(r.Error)
 	r.CNAMEChain = safeAll(r.CNAMEChain)
 	r.Cause.Detail = SafeText(r.Cause.Detail)

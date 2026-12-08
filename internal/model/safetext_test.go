@@ -42,13 +42,14 @@ func TestSafeText(t *testing.T) {
 	}
 }
 
-// Sanitised leaves nothing unsafe in the fields a peer, DNS or an external
-// tool can fill, and doesn't touch the caller's record.
+// Sanitised leaves nothing unsafe in the fields a peer, DNS, an external
+// tool or the operator's targets can fill, and doesn't touch the caller's
+// record.
 func TestResultSanitised(t *testing.T) {
 	bad := "x\x1b[2J\u202e\u009b\x7f\xff"
 	strp := func(s string) *string { return &s }
 	r := Result{
-		Inputs:     []string{"as typed"},
+		Inputs:     []string{"as typed", bad},
 		FQDN:       strp("www.example.com"),
 		Error:      strp(bad),
 		CNAMEChain: []string{bad},
@@ -61,7 +62,8 @@ func TestResultSanitised(t *testing.T) {
 	s := r.Sanitised()
 	oc := s.OpenSSLChain
 	for name, got := range map[string]string{
-		"error": *s.Error, "cname_chain": s.CNAMEChain[0], "cert.subject_cn": s.Cert.SubjectCN,
+		"inputs": s.Inputs[1],
+		"error":  *s.Error, "cname_chain": s.CNAMEChain[0], "cert.subject_cn": s.Cert.SubjectCN,
 		"cert.sans":                          strings.Join(s.Cert.SANs, ","),
 		"cert.issuer_cn":                     s.Cert.IssuerCN,
 		"openssl_chain.error":                *oc.Error,
@@ -76,11 +78,14 @@ func TestResultSanitised(t *testing.T) {
 			t.Errorf("%s = %q; want the unsafe characters as visible escapes", name, got)
 		}
 	}
-	if *r.Error != bad || r.Cert.SubjectCN != bad || r.Cert.SANs[1] != bad || r.CNAMEChain[0] != bad ||
+	if s.Inputs[0] != "as typed" {
+		t.Errorf("inputs[0] = %q; want a clean input as typed", s.Inputs[0])
+	}
+	if r.Inputs[1] != bad || *r.Error != bad || r.Cert.SubjectCN != bad || r.Cert.SANs[1] != bad || r.CNAMEChain[0] != bad ||
 		*r.OpenSSLChain.Error != bad || r.OpenSSLChain.Certs[0].Subject != bad {
 		t.Error("Sanitised changed the original record")
 	}
-	if clean := (Result{}).Sanitised(); clean.Error != nil || clean.Cert != nil || clean.CNAMEChain != nil || clean.OpenSSLChain != nil {
+	if clean := (Result{}).Sanitised(); clean.Inputs != nil || clean.Error != nil || clean.Cert != nil || clean.CNAMEChain != nil || clean.OpenSSLChain != nil {
 		t.Errorf("an empty record gained values: %+v", clean)
 	}
 }

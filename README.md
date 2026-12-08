@@ -301,7 +301,7 @@ The fields, in the order they are written. Every record has every key; a value t
 | `tool.version` | Its version |
 | `tool.go` | The Go version it was built with |
 
-`error`, `fqdn`, `sni`, `cname_chain`, `cert.subject_cn`, `cert.issuer_cn`, `cert.sans` and the text in `openssl_chain` can carry text from a server, from DNS or from an external tool. Control characters, invisible and bidirectional Unicode characters and invalid UTF-8 in them are written as visible escapes such as `\x1b` and `\u{202E}`, never raw, in every output.
+`error`, `fqdn`, `sni`, `cname_chain`, `cert.subject_cn`, `cert.issuer_cn`, `cert.sans` and the text in `openssl_chain` can carry text from a server, from DNS or from an external tool, and `inputs` text from a targets file. Control characters, invisible and bidirectional Unicode characters and invalid UTF-8 in them are written as visible escapes such as `\x1b` and `\u{202E}`, never raw, in every output.
 
 <details>
 <summary>Example record (from the loopback demo, run with <code>-delay 0</code>, on a development build)</summary>
