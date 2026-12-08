@@ -60,11 +60,15 @@ func checkMadeUpNames(ctx context.Context, o NameOptions, domains []string) made
 }
 
 // interception is the evidence, if any, that a name's answer a is a
-// substitute: a known block-page address (inside --scope or not: the name
-// was sent to a block page), or the answer the resolver gives for names
-// that can't exist (unless a is inside --scope, where the device answering
-// is the operator's own).
+// substitute: the unspecified address (a sinkhole filter's answer, and a
+// connection there reaches the scanning machine), a known block-page
+// address (inside --scope or not: the name was sent to a block page), or
+// the answer the resolver gives for names that can't exist (unless a is
+// inside --scope, where the device answering is the operator's own).
 func (c madeUpChecks) interception(a netip.Addr, in scope.Set) *model.Interception {
+	if a.Unmap().IsUnspecified() {
+		return &model.Interception{Kind: model.InterceptSinkhole}
+	}
 	if product, ok := assess.BlockPageAddr(a); ok {
 		return &model.Interception{Kind: model.InterceptAddrSignature, Product: product}
 	}

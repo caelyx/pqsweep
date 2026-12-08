@@ -197,6 +197,8 @@ func interceptionDetail(r model.Result) string {
 		s = "the DNS answer, " + r.IP + ", is " + Article(ic.Product) + " " + ic.Product + " block-page address, so it wasn't probed; the answer is a filter's, not the name's"
 	case model.InterceptAnswersEverything:
 		s = "the resolver also gave this answer, " + r.IP + ", for a made-up name that can't exist, so it wasn't probed; the answer is probably the resolver's, not the name's"
+	case model.InterceptSinkhole:
+		s = "the DNS answer, " + r.IP + ", is the unspecified address, which sinkhole filters (Pi-hole, AdGuard, NextDNS and others) give for names they block, so it wasn't probed: a connection there reaches the scanning machine; the answer is probably a filter's, not the name's"
 	}
 	if ic.VerifyDNS != "" {
 		s += " · --verify-dns: " + ic.VerifyDNS
@@ -238,7 +240,7 @@ func InterceptionSummary(rs []model.Result) []string {
 			continue
 		}
 		k := key{ic.Kind, r.IP, r.Port, r.CertFingerprint(), ic.Product, r.Status != model.StatusIntercepted}
-		if ic.Kind == model.InterceptAddrSignature || ic.Kind == model.InterceptAnswersEverything {
+		if ic.Kind == model.InterceptAddrSignature || ic.Kind == model.InterceptAnswersEverything || ic.Kind == model.InterceptSinkhole {
 			k.port = 0 // the DNS answer, whatever the port: their lines name no port
 		}
 		if counts[k] == 0 {
@@ -284,6 +286,8 @@ func InterceptionSummary(rs []model.Result) []string {
 			s = fmt.Sprintf("%s resolved to %s, %s %s block-page address (not assessed, not probed)", endpoints, k.ip, Article(k.product), k.product)
 		case model.InterceptAnswersEverything:
 			s = fmt.Sprintf("%s resolved to %s, which the resolver also gives for names that can't exist (not assessed, not probed)", endpoints, k.ip)
+		case model.InterceptSinkhole:
+			s = fmt.Sprintf("%s resolved to %s, the unspecified address, which sinkhole filters give for names they block (not assessed, not probed)", endpoints, k.ip)
 		}
 		lines = append(lines, s)
 	}

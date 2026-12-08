@@ -219,6 +219,59 @@ func TestVerifyDNSAfterProbing(t *testing.T) {
 	}
 }
 
+// The second resolver's answer is never the unspecified address, which
+// reaches the scanning machine, for any name; nor, for a name the user
+// didn't type, a special-purpose address outside --scope. Either leaves
+// the name intercepted, saying what it answered.
+func TestVerifyDNSRejectsAddressesThatArentTheNames(t *testing.T) {
+	res := fakeResolver{
+		"example.com":        lookup("198.51.100.1"),
+		"zero.example.com":   lookup("208.91.112.55"),
+		"loop.example.com":   lookup("208.91.112.55"),
+		"lan.example.com":    lookup("208.91.112.55"),
+		"typed.example.org":  lookup("208.91.112.55"),
+		"typed0.example.org": lookup("208.91.112.55"),
+	}
+	enum := &fakeEnumerator{names: map[string][]string{"example.com": {"zero.example.com", "loop.example.com", "lan.example.com"}}}
+	v, _, _ := newTestVerifier(fakeResolver{
+		"zero.example.com":   lookup("0.0.0.0"),
+		"loop.example.com":   lookup("127.0.0.1"),
+		"lan.example.com":    lookup("10.0.0.5"),
+		"typed.example.org":  lookup("127.0.0.2"),
+		"typed0.example.org": lookup("::ffff:0.0.0.0", "::"),
+	})
+	jobs, err := PlanNames(context.Background(), targets(t, "example.com", "typed.example.org", "typed0.example.org"), NameOptions{
+		Resolver: res, Enumerator: enum, Ports: []uint16{443}, Scope: scopeOf(t, "10.0.0.0/8"), IncludeOutOfScope: true, MadeUpLabel: madeUp, Verify: v,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := byKey(t, jobs)
+	for k, note := range map[string]string{
+		"zero.example.com 208.91.112.55 443":   verifyServer + " answered 0.0.0.0 (the unspecified address), so it wasn't probed",
+		"loop.example.com 208.91.112.55 443":   verifyServer + " answered 127.0.0.1 (a loopback address, outside --scope), so it wasn't probed",
+		"typed0.example.org 208.91.112.55 443": verifyServer + " answered ::ffff:0.0.0.0 (the unspecified address), :: (the unspecified address), so it wasn't probed",
+	} {
+		b := m[k].Base
+		if b.Status != model.StatusIntercepted || b.Interception == nil || b.Interception.VerifyDNS != note {
+			t.Errorf("%s: %v %s %+v\n want note %q", k, keys(m), b.Status, b.Interception, note)
+		}
+	}
+	for k, sc := range map[string]model.Scope{
+		"lan.example.com 10.0.0.5 443":    model.ScopeIn,
+		"typed.example.org 127.0.0.2 443": model.ScopeAsserted,
+	} {
+		if b, ok := m[k]; !ok || b.Base.Status != "" || b.Base.Scope != sc {
+			t.Errorf("%s: %v %+v; want probed with scope %s", k, keys(m), b.Base, sc)
+		}
+	}
+	for _, j := range jobs {
+		if j.Endpoint.IP.Unmap().IsUnspecified() && j.Base.Status == "" {
+			t.Errorf("%s: a probe of the unspecified address", jobKey(j))
+		}
+	}
+}
+
 func TestParseVerifyDNS(t *testing.T) {
 	for in, want := range map[string]string{"192.0.2.53": "192.0.2.53:53", "192.0.2.53:5353": "192.0.2.53:5353", "2001:db8::53": "[2001:db8::53]:53"} {
 		if got, err := ParseVerifyDNS(in); err != nil || got != want {

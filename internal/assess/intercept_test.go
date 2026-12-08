@@ -48,6 +48,8 @@ func TestInterceptedIsNotAssessedAndStatesTheEvidence(t *testing.T) {
 			`intercepted: the DNS answer, 146.112.61.106, is a Cisco Umbrella block-page address, so it wasn't probed; the answer is a filter's, not the name's`},
 		{"resolver answers everything", model.Interception{Kind: model.InterceptAnswersEverything}, "203.0.113.9",
 			`intercepted: the resolver also gave this answer, 203.0.113.9, for a made-up name that can't exist, so it wasn't probed; the answer is probably the resolver's, not the name's`},
+		{"sinkhole", model.Interception{Kind: model.InterceptSinkhole}, "0.0.0.0",
+			`intercepted: the DNS answer, 0.0.0.0, is the unspecified address, which sinkhole filters (Pi-hole, AdGuard, NextDNS and others) give for names they block, so it wasn't probed: a connection there reaches the scanning machine; the answer is probably a filter's, not the name's`},
 		{"verify-dns agreed", model.Interception{Kind: model.InterceptSharedCert, Names: 12, VerifyDNS: "192.0.2.53:53 gave the same answer"}, "203.0.113.9",
 			`intercepted: 12 names at this address got one certificate ("Fortiguard SDNS Blocked Page") that covers none of them; the DNS answer is probably a filter's, not the name's · --verify-dns: 192.0.2.53:53 gave the same answer`},
 	}
@@ -57,7 +59,7 @@ func TestInterceptedIsNotAssessedAndStatesTheEvidence(t *testing.T) {
 			r.IP, r.Status = c.ip, model.StatusIntercepted
 			ic := c.ic
 			r.Interception = &ic
-			if c.ic.Kind == model.InterceptAddrSignature || c.ic.Kind == model.InterceptAnswersEverything {
+			if c.ic.Kind == model.InterceptAddrSignature || c.ic.Kind == model.InterceptAnswersEverything || c.ic.Kind == model.InterceptSinkhole {
 				r = model.Result{IP: c.ip, Status: model.StatusIntercepted, Interception: &ic} // never probed
 			}
 			a := Assess(r)
@@ -142,6 +144,8 @@ func TestInterceptionSummary(t *testing.T) {
 	add(2, "146.112.61.106", 443, "", model.StatusIntercepted, model.Interception{Kind: model.InterceptAddrSignature, Product: "Cisco Umbrella"})
 	add(1, "146.112.61.106", 8443, "", model.StatusIntercepted, model.Interception{Kind: model.InterceptAddrSignature, Product: "Cisco Umbrella"})
 	add(2, "203.0.113.9", 443, "", model.StatusIntercepted, model.Interception{Kind: model.InterceptAnswersEverything})
+	add(1, "::", 443, "", model.StatusIntercepted, model.Interception{Kind: model.InterceptSinkhole})
+	add(1, "::", 8443, "", model.StatusIntercepted, model.Interception{Kind: model.InterceptSinkhole})
 	add(1, "2001:db8::55", 443, "b10c", model.StatusIntercepted, model.Interception{Kind: model.InterceptCertSignature, Product: "FortiGuard DNS filter"})
 	rs = append(rs, model.Result{IP: "203.0.113.1", Port: 443, Status: model.StatusOK})
 	want := []string{
@@ -149,6 +153,7 @@ func TestInterceptionSummary(t *testing.T) {
 		"40 endpoints at 192.0.2.10:8443 share one certificate that covers none of their names (verdicts kept: the address is inside --scope)",
 		"3 endpoints resolved to 146.112.61.106, a Cisco Umbrella block-page address (not assessed, not probed)",
 		"2 endpoints resolved to 203.0.113.9, which the resolver also gives for names that can't exist (not assessed, not probed)",
+		"2 endpoints resolved to ::, the unspecified address, which sinkhole filters give for names they block (not assessed, not probed)",
 		"1 endpoint at 2001:db8::55 was served the FortiGuard DNS filter's block page (not assessed)",
 	}
 	got := InterceptionSummary(rs)
