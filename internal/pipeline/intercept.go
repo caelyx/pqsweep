@@ -92,7 +92,7 @@ func (g *Grouper) Add(r model.Result) {
 			}
 			g.covered[ap][r.CertFingerprint()] = true
 		}
-		g.emit(signature(r))
+		g.emit(r)
 	}
 	if g.remaining[ap] > 0 {
 		if g.remaining[ap]--; g.remaining[ap] == 0 {
@@ -132,38 +132,26 @@ func (g *Grouper) release(ap netip.AddrPort) {
 		for _, i := range members {
 			r := rs[i]
 			switch {
-			case suspect && inScope:
-				// The operator's own device: the results stand. The
-				// summary still names the group.
-				r.Interception = &model.Interception{Kind: model.InterceptSharedCert, Names: len(members)}
-				r = signature(r)
 			case suspect:
+				// A known block page's certificate only names the filter
+				// of a group that is already suspect: any server can
+				// put that name in a certificate, so on its own it is
+				// no evidence.
 				product, _ := assess.BlockPageCert(r.Cert.SubjectCN)
-				r = intercept(r, model.Interception{Kind: model.InterceptSharedCert, Names: len(members), Product: product})
-			case unfinished && !g.covered[ap][fp]:
-				if r = signature(r); r.Status != model.StatusIntercepted {
-					r = undecided(r, g.planned[ap]-g.remaining[ap], g.planned[ap])
+				ic := model.Interception{Kind: model.InterceptSharedCert, Names: len(members), Product: product}
+				if inScope {
+					// The operator's own device: the results stand.
+					// The summary still names the group.
+					r.Interception = &ic
+				} else {
+					r = intercept(r, ic)
 				}
-			default:
-				r = signature(r)
+			case unfinished && !g.covered[ap][fp]:
+				r = undecided(r, g.planned[ap]-g.remaining[ap], g.planned[ap])
 			}
 			g.emit(r)
 		}
 	}
-}
-
-// signature marks r intercepted if it was served a known block page's
-// certificate that doesn't cover its name. That identifies the endpoint
-// even for one name, and inside --scope too: the device may be the
-// operator's, but the name was sent to a block page.
-func signature(r model.Result) model.Result {
-	if !mismatched(r) {
-		return r
-	}
-	if product, ok := assess.BlockPageCert(r.Cert.SubjectCN); ok {
-		return intercept(r, model.Interception{Kind: model.InterceptCertSignature, Product: product})
-	}
-	return r
 }
 
 // undecided marks r, held when the run was cut short, as not assessed.

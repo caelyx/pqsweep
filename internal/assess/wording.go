@@ -191,8 +191,6 @@ func interceptionDetail(r model.Result) string {
 		if ic.Product != "" {
 			s += " · the certificate is the " + ic.Product + "'s block-page certificate"
 		}
-	case model.InterceptCertSignature:
-		s = "the certificate served" + cert + " is the " + ic.Product + "'s block-page certificate, and doesn't cover this name; the DNS answer is a filter's, not the name's"
 	case model.InterceptAddrSignature:
 		s = "the DNS answer, " + r.IP + ", is " + Article(ic.Product) + " " + ic.Product + " block-page address, so it wasn't probed; the answer is a filter's, not the name's"
 	case model.InterceptAnswersEverything:
@@ -276,12 +274,6 @@ func InterceptionSummary(rs []model.Result) []string {
 			default:
 				s += " (not assessed: possible DNS block page)"
 			}
-		case model.InterceptCertSignature:
-			was := "were"
-			if n == 1 {
-				was = "was"
-			}
-			s = fmt.Sprintf("%s at %s %s served the %s's block page (not assessed)", endpoints, at, was, k.product)
 		case model.InterceptAddrSignature:
 			s = fmt.Sprintf("%s resolved to %s, %s %s block-page address (not assessed, not probed)", endpoints, k.ip, Article(k.product), k.product)
 		case model.InterceptAnswersEverything:

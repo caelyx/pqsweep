@@ -3,14 +3,18 @@ package assess
 import "net/netip"
 
 // Known block pages: certificates and addresses that DNS filters answer
-// with in place of a blocked name's own. A match is evidence that the DNS
-// answer was a filter's. The lists can only add evidence: a filter that
+// with in place of a blocked name's own. An address match is evidence that
+// the DNS answer was a filter's. A certificate match isn't, on its own:
+// any server can put that name in its certificate, and so exempt itself
+// from assessment. It only names the filter of a shared-certificate group
+// that is already suspect. The lists can only add evidence: a filter that
 // isn't listed, or one that redirects a name to a server whose certificate
 // covers that name, goes unnoticed. Add an entry only with a source that
 // can be cited.
 
 // blockPageCerts are block-page certificate subject common names, matched
-// exactly.
+// exactly. They label a suspect group; they never mark a name by
+// themselves.
 var blockPageCerts = map[string]string{
 	// Served at 208.91.112.55 in place of filtered names: no SANs, an
 	// ECDSA P-256 key, valid until 2036. Observed in a sweep through a
@@ -54,7 +58,8 @@ func BlockPageAddr(a netip.Addr) (product string, ok bool) {
 }
 
 // BlockPageCert reports whether a certificate subject common name is a
-// known block page's, and whose.
+// known block page's, and whose. It is no evidence on its own: see
+// blockPageCerts.
 func BlockPageCert(subjectCN string) (product string, ok bool) {
 	product, ok = blockPageCerts[subjectCN]
 	return product, ok

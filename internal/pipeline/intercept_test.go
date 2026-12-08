@@ -259,19 +259,35 @@ func TestFlushKeepsVerdictsForACoveringCertificate(t *testing.T) {
 	}
 }
 
-// A known block-page certificate identifies the endpoint even for a single
-// name, inside --scope or not.
-func TestBlockPageCertificateAloneIsIntercepted(t *testing.T) {
+// A known block page's certificate common name is no evidence on its
+// own: any server can put it in a certificate, and so exempt itself from
+// assessment. It only names the filter of a group that is already suspect.
+func TestBlockPageCertificateAloneIsNotEvidence(t *testing.T) {
 	for _, in := range []scope.Set{noScope(t), scopeOf(t, "208.91.112.0/24")} {
 		out := group(t, names(1, "one", "208.91.112.55", blockPage, "b10c", model.No), in, -1)
-		if out[0].Status != model.StatusIntercepted || out[0].Interception.Kind != model.InterceptCertSignature {
-			t.Fatalf("got %s %+v", out[0].Status, out[0].Interception)
+		if out[0].Status != model.StatusOK || out[0].Interception != nil || out[0].Assessment.Tier != model.TierGood {
+			t.Fatalf("one name: %s %s %+v", out[0].Status, out[0].Assessment.Tier, out[0].Interception)
+		}
+		// Fewer than SuspectGroupMin names: notes, not a group.
+		for _, r := range group(t, names(SuspectGroupMin-1, "few", "208.91.112.55", blockPage, "b10c", model.No), in, -1) {
+			if r.Status != model.StatusOK || r.Interception != nil {
+				t.Fatalf("%d names: %s %+v", SuspectGroupMin-1, r.Status, r.Interception)
+			}
 		}
 	}
-	// A certificate that happens to share the name but covers the host isn't one.
-	out := group(t, names(1, "one", "203.0.113.5", blockPage, "b10c", model.Yes), noScope(t), -1)
-	if out[0].Status != model.StatusOK {
-		t.Fatalf("got %s", out[0].Status)
+	// Cut short before a group could be decided: undecided, as for any
+	// certificate, not intercepted.
+	for _, r := range group(t, names(111, "n", "208.91.112.55", blockPage, "b10c", model.No), noScope(t), 5) {
+		if r.Status != model.StatusError || r.Interception != nil {
+			t.Fatalf("interrupted: %s %+v", r.Status, r.Interception)
+		}
+	}
+	// Inside --scope a suspect group keeps its verdicts, whatever the
+	// certificate's name; the record names the filter for the summary.
+	for _, r := range group(t, names(SuspectGroupMin, "in", "208.91.112.55", blockPage, "b10c", model.No), scopeOf(t, "208.91.112.0/24"), -1) {
+		if r.Status != model.StatusOK || r.Interception == nil || r.Interception.Kind != model.InterceptSharedCert || r.Interception.Product != "FortiGuard DNS filter" {
+			t.Fatalf("in scope: %s %+v", r.Status, r.Interception)
+		}
 	}
 }
 

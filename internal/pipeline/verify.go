@@ -256,7 +256,7 @@ func (v *Verifier) nxdomainJobs(n *name, configured []string, why string, o Name
 }
 
 // Recheck asks the second resolver about the names the probes showed
-// were intercepted (a shared certificate, or a block page's). It returns
+// were intercepted (a shared certificate that covers none of them). It returns
 // the records to write as they are (every other record, and names left
 // intercepted, with what the second resolver said) and the jobs to run
 // instead: an NXDOMAIN record for each port of a name that doesn't exist
@@ -266,8 +266,7 @@ func (v *Verifier) Recheck(ctx context.Context, rs []model.Result, o NameOptions
 	var order []string
 	for _, r := range rs {
 		ic := r.Interception
-		if r.Status != model.StatusIntercepted || ic == nil || r.FQDN == nil ||
-			(ic.Kind != model.InterceptSharedCert && ic.Kind != model.InterceptCertSignature) {
+		if r.Status != model.StatusIntercepted || ic == nil || r.FQDN == nil || ic.Kind != model.InterceptSharedCert {
 			now = append(now, r)
 			continue
 		}
