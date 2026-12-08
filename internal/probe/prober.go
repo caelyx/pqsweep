@@ -20,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/caelyx/pqsweep/internal/model"
 )
@@ -184,6 +185,17 @@ type session struct {
 	unsure        map[string]string // why each inconclusive probe was (label → cause)
 	p1bAccepted   bool              // the classical fallback (P1b) was accepted
 	p1Cause       string            // how the browser-like handshake failed, when it failed twice
+	// zcryptoAbandoned: a zcrypto handshake with this endpoint was
+	// abandoned. Another would most likely cost as much CPU, so no further
+	// zcrypto attempts are made.
+	zcryptoAbandoned bool
+	// oddRefusal: a version probe was refused with an alert that isn't a
+	// refusal (see refusal), so it can't show classical key exchange
+	// refused.
+	oddRefusal bool
+	// largerAnswered: a group probe with a ClientHello larger than the
+	// browser-like one was answered (see reviewIntolerance).
+	largerAnswered bool
 }
 
 // run is the probe sequence:
@@ -333,18 +345,14 @@ func (s *session) browserLikeAccepted(p1 outcome) (outcome, uint16, bool) {
 // probes contradict: if a probe with a ClientHello larger than the
 // browser-like one was answered (accepted, or refused with an alert), the
 // path passes ClientHellos of that size, so size isn't why the browser-like
-// handshake failed.
+// handshake failed. Only probes that were sent count: groups set "no"
+// because TLS 1.3 was ruled out say nothing about the path.
 func (s *session) reviewIntolerance() {
-	if s.r.Flags.LargeClientHelloIntolerance != model.Yes {
+	if s.r.Flags.LargeClientHelloIntolerance != model.Yes || !s.largerAnswered {
 		return
 	}
-	for _, g := range PQGroups() {
-		if t := s.r.PQ.Groups[g.Name]; g.largerThanBrowserLike() && (t == model.Yes || t == model.No) {
-			s.r.Flags.LargeClientHelloIntolerance = model.Inconclusive
-			s.noteUnsure(browserLikeLabel, s.p1Cause)
-			return
-		}
-	}
+	s.r.Flags.LargeClientHelloIntolerance = model.Inconclusive
+	s.noteUnsure(browserLikeLabel, s.p1Cause)
 }
 
 // groupTasks returns the PQ group probes as tasks, recording the results
@@ -396,7 +404,13 @@ func (s *session) groupTasks(p1 outcome, negotiated uint16) []func() {
 // probeGroup tests one PQ group with a TLS 1.3-only, single-group offer.
 func (s *session) probeGroup(g Group) {
 	o, err := s.try(g.Engine, attempt{minVersion: tls.VersionTLS13, maxVersion: tls.VersionTLS13, groups: []tls.CurveID{g.ID}})
-	s.setGroup(g, s.tls13Result(g.Name, o, err, g.Engine))
+	result := s.tls13Result(g.Name, o, err, g.Engine)
+	if g.largerThanBrowserLike() && (result == model.Yes || result == model.No) {
+		s.mu.Lock()
+		s.largerAnswered = true
+		s.mu.Unlock()
+	}
+	s.setGroup(g, result)
 }
 
 // anyGroupYes reports whether some PQ group is already known supported.
@@ -420,8 +434,8 @@ func (s *session) anyGroupYes() bool {
 //
 // With --quick lower versions are probed only when they can
 // change the verdict: not at all if P1 (or P1b) negotiated TLS ≤ 1.2 or a
-// classical TLS 1.3 group, since the maximum version and classical
-// acceptance are then known; otherwise one sequential task tries TLS 1.2,
+// classical TLS 1.3 group, or P1b was accepted, since the maximum version
+// and classical acceptance are then known; otherwise one sequential task tries TLS 1.2,
 // 1.1 and 1.0 in turn until one is accepted, which settles both exactly as
 // a full scan would.
 func (s *session) versionTasks(p1 outcome, negotiated uint16) []func() {
@@ -438,7 +452,7 @@ func (s *session) versionTasks(p1 outcome, negotiated uint16) []func() {
 		}
 		return tasks
 	}
-	if classicalKnown(p1, negotiated) {
+	if classicalKnown(p1, negotiated) || s.p1bAccepted {
 		return nil
 	}
 	return []func(){func() {
@@ -463,7 +477,13 @@ func (s *session) probeVersion(v uint16) {
 		if result, cause = interpret(zo, zerr); result == model.Yes {
 			engine = EngineZcrypto
 		}
+		o = zo
 	}
+	s.mu.Lock()
+	if result == model.No && !refusal(o.alert) {
+		s.oddRefusal = true
+	}
+	s.mu.Unlock()
 	s.setVersion(v, result, engine)
 	s.noteUnsure("TLS "+versionKey[v], cause)
 }
@@ -481,20 +501,46 @@ func classicalKnown(p1 outcome, negotiated uint16) bool {
 func (s *session) classicalAcceptance(p1 outcome, negotiated uint16) {
 	r := &s.r
 	switch {
-	case negotiated != 0 && !isPQ(p1.group) && (p1.accepted() || s.p1bAccepted):
-		r.PQ.ClassicalAccepted = model.Yes // P1 or P1b got a classical group
+	case s.p1bAccepted:
+		// P1b offers only classical groups, so whatever the browser-like
+		// retry then negotiated, classical key exchange was accepted.
+		r.PQ.ClassicalAccepted = model.Yes
+	case negotiated != 0 && !isPQ(p1.group) && p1.accepted():
+		r.PQ.ClassicalAccepted = model.Yes // P1 got a classical group
 	case s.anyLowerVersion():
 		r.PQ.ClassicalAccepted = model.Yes // TLS ≤ 1.2 is classical by definition
 	default:
 		o, err := s.try(EngineStd, attempt{minVersion: tls.VersionTLS13, maxVersion: tls.VersionTLS13, groups: ClassicalOffer})
-		r.PQ.ClassicalAccepted = s.tls13Result(classicalLabel, o, err, EngineStd)
+		result := s.tls13Result(classicalLabel, o, err, EngineStd)
 		// "No" means every classical door was seen shut: C
 		// refused, and TLS 1.2, 1.1 and 1.0 refused. A version probe that
 		// was inconclusive or didn't run leaves it unknown.
-		if r.PQ.ClassicalAccepted == model.No && !s.everyLowerVersionRefused() {
-			r.PQ.ClassicalAccepted = model.Inconclusive
+		if result == model.No && !s.everyLowerVersionRefused() {
+			result = model.Inconclusive
 		}
+		// And shut by a refusal. "No" here makes the endpoint PQ_ONLY, a
+		// GOOD verdict, so an alert that doesn't mean the offer was
+		// refused (internal_error, say) isn't enough.
+		if result == model.No && (!refusal(o.alert) || s.oddRefusalSeen()) {
+			result = model.Inconclusive
+			s.noteUnsure(classicalLabel, causeOddAlert)
+		}
+		r.PQ.ClassicalAccepted = result
 	}
+}
+
+// refusal reports whether alert is one RFC 8446 has a server send when it
+// refuses the offer: handshake_failure or insufficient_security when it
+// can't agree on parameters (§4.1.1), protocol_version when it doesn't
+// support the versions offered (§4.2.1).
+func refusal(alert uint8) bool {
+	return alert == alertHandshakeFailure || alert == alertInsufficientSecurity || alert == alertProtocolVersion
+}
+
+func (s *session) oddRefusalSeen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.oddRefusal
 }
 
 // resolveTLS13 settles TLS 1.3 support when no probe established it.
@@ -512,9 +558,16 @@ func (s *session) resolveTLS13() {
 // try makes one attempt on a new connection. A non-nil error means the
 // TCP connection couldn't be opened, or ctx ended while waiting for a host
 // slot or the rate limiter.
+//
+// An attempt that isn't made (see declined) returns a failSkipped outcome
+// and opens no connection.
 func (s *session) try(e Engine, a attempt) (outcome, error) {
 	if err := s.ctx.Err(); err != nil {
 		return outcome{}, err
+	}
+	eng := s.p.engines(e)
+	if why := s.declined(e, eng); why != nil {
+		return outcome{fail: failSkipped, err: why}, nil
 	}
 	o := s.p.o
 	// Take the per-host slot first, so a rate token isn't spent while
@@ -546,9 +599,25 @@ func (s *session) try(e Engine, a attempt) (outcome, error) {
 	hctx, cancel := context.WithTimeout(s.ctx, limit)
 	defer cancel()
 
-	out := s.p.engines(e).handshake(hctx, conn, a)
+	out := eng.handshake(hctx, conn, a)
 	s.record(out)
 	return out, nil
+}
+
+// declined returns why an attempt with engine e isn't made, or nil: a
+// zcrypto handshake with this endpoint was already abandoned, or the
+// engine itself declines.
+func (s *session) declined(e Engine, eng engine) error {
+	s.mu.Lock()
+	abandoned := s.zcryptoAbandoned
+	s.mu.Unlock()
+	if e == EngineZcrypto && abandoned {
+		return errors.New(causeAfterAbandon)
+	}
+	if d, ok := eng.(decliner); ok {
+		return d.decline()
+	}
+	return nil
 }
 
 // countAttempt counts a connection and returns the mTLS read window to use
@@ -580,8 +649,11 @@ func (s *session) observeLocked(o outcome) {
 		if o.fail == failAlert {
 			s.lastAlert = s.lastErr
 		}
-		if o.fail != failTimeout {
+		if o.fail != failTimeout && o.fail != failAbandoned {
 			s.onlyTimeouts = false
+		}
+		if o.fail == failAbandoned {
+			s.zcryptoAbandoned = true
 		}
 	}
 	if o.accepted() && s.r.Cert == nil && len(o.certs) > 0 {
@@ -631,14 +703,18 @@ func (s *session) tls13Result(label string, o outcome, err error, e Engine) mode
 
 // Why a follow-up probe was inconclusive, as recorded in the result's error.
 const (
-	causeClosed    = "connection closed or reset without a TLS alert"
-	causeTimeout   = "timed out"
-	causeNoConnect = "couldn't connect"
-	causeOther     = "handshake error"
+	causeClosed       = "connection closed or reset without a TLS alert"
+	causeTimeout      = "timed out"
+	causeOddAlert     = "TLS alert other than a refusal"
+	causeAbandoned    = "zcrypto handshake overran the timeout and was abandoned"
+	causeAfterAbandon = "not attempted, as an earlier zcrypto handshake with this endpoint was abandoned"
+	causeZcryptoBusy  = "not attempted, as too many abandoned zcrypto handshakes are still running"
+	causeNoConnect    = "couldn't connect"
+	causeOther        = "handshake error"
 )
 
 // causeOrder is the order causes are listed in.
-var causeOrder = []string{causeClosed, causeTimeout, causeNoConnect, causeOther}
+var causeOrder = []string{causeClosed, causeTimeout, causeOddAlert, causeAbandoned, causeAfterAbandon, causeZcryptoBusy, causeNoConnect, causeOther}
 
 // Names for P1 and the C probe among the inconclusive probes.
 const (
@@ -647,7 +723,8 @@ const (
 )
 
 // interpret is the outcome table for every follow-up probe (P-group, C and
-// V): accepted is "yes" and a TLS alert is "no".
+// V): accepted is "yes" and a TLS alert is "no" (classicalAcceptance asks
+// more of a "no": see refusal).
 // Anything else is inconclusive, with the cause. That includes a connection
 // closed or reset without an alert: a load balancer, rate limiter or busy
 // device on the path closes connections too, so it says nothing about what
@@ -664,6 +741,10 @@ func interpret(o outcome, err error) (result model.TriState, cause string) {
 		return model.Inconclusive, causeClosed
 	case o.fail == failTimeout:
 		return model.Inconclusive, causeTimeout
+	case o.fail == failAbandoned:
+		return model.Inconclusive, causeAbandoned
+	case o.fail == failSkipped && o.err != nil:
+		return model.Inconclusive, o.err.Error()
 	}
 	return model.Inconclusive, causeOther
 }
@@ -804,6 +885,11 @@ func (s *session) finishFailed() {
 	}
 	if err != nil {
 		msg := err.Error()
+		if s.zcryptoAbandoned && msg != causeAbandoned {
+			// Not the error recorded, but it says why the endpoint cost
+			// so much CPU, and that a probe was left undecided.
+			msg += "; " + causeAbandoned
+		}
 		s.r.Error = &msg
 	}
 }
@@ -858,34 +944,63 @@ func isPQ(id tls.CurveID) bool {
 	return ok && g.PQ
 }
 
-// maxSANs is the most subject alternative names recorded from one
-// certificate. A certificate can carry thousands; a real one rarely has
-// more than this, and a record of hundreds of kilobytes breaks line-based
-// consumers.
-const maxSANs = 100
+// Limits on the names recorded from one certificate. A certificate can
+// carry thousands of names, each of any length; a real one rarely has more
+// than maxSANs, and a DNS name has at most 253 bytes. A record of hundreds
+// of kilobytes breaks line-based consumers.
+const (
+	maxSANs    = 100     // subject alternative names listed
+	maxSANText = 8 << 10 // bytes of them, as printed (model.SafeText)
+	maxNameLen = 255     // bytes of each name, and of each common name
+)
 
 // certInfo records the leaf certificate's metadata (recorded, not
-// assessed). Names beyond maxSANs are counted, not listed: the last entry
-// then says how many were left out. The text is the server's own, and is
-// made safe to print where the record is finalised (model.SafeText).
+// assessed). A name longer than maxNameLen is cut, and ends in "…". Names
+// beyond maxSANs, or beyond maxSANText of text, are counted, not listed:
+// the last entry then says how many were left out. The text is the
+// server's own, and is made safe to print where the record is finalised
+// (model.SafeText); the limit on the total is on that printed form, in
+// which an unprintable byte takes four.
 func certInfo(c *x509.Certificate) model.Cert {
-	sans := append([]string{}, c.DNSNames...)
+	names := append([]string{}, c.DNSNames...)
 	for _, ip := range c.IPAddresses {
-		sans = append(sans, ip.String())
+		names = append(names, ip.String())
 	}
-	if more := len(sans) - maxSANs; more > 0 {
-		sans = append(sans[:maxSANs], fmt.Sprintf("… (%d more not recorded)", more))
+	sans := []string{} // [] in JSON when there are none, not null
+	text := 0
+	for i, n := range names {
+		n = clip(n)
+		text += len(model.SafeText(n))
+		if i == maxSANs || text > maxSANText {
+			sans = append(sans, fmt.Sprintf("… (%d more not recorded)", len(names)-i))
+			break
+		}
+		sans = append(sans, n)
 	}
 	sum := sha256.Sum256(c.Raw)
 	return model.Cert{
-		SubjectCN:    c.Subject.CommonName,
-		IssuerCN:     c.Issuer.CommonName,
+		SubjectCN:    clip(c.Subject.CommonName),
+		IssuerCN:     clip(c.Issuer.CommonName),
 		SHA256:       hex.EncodeToString(sum[:]),
 		SANs:         sans,
 		NotAfter:     c.NotAfter.UTC(),
 		PublicKeyAlg: PublicKeyAlg(c),
 		SignatureAlg: c.SignatureAlgorithm.String(),
 	}
+}
+
+// clip cuts s to at most maxNameLen bytes and marks the cut with "…". It
+// cuts before a character, not inside one, so that valid UTF-8 stays
+// valid and isn't then escaped as invalid bytes (model.SafeText).
+func clip(s string) string {
+	if len(s) <= maxNameLen {
+		return s
+	}
+	cut := maxNameLen
+	for cut > maxNameLen-utf8.UTFMax && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 // PublicKeyAlg names a certificate's public key algorithm as the output

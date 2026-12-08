@@ -56,6 +56,20 @@ func TestIntoleranceIsConfirmedByARetry(t *testing.T) {
 	}
 }
 
+// A TLS 1.2 server behind a path that drops large ClientHellos: the PQ
+// groups are "no" without being probed (TLS 1.3 is ruled out), so nothing
+// larger than the browser-like ClientHello was answered, and the
+// conclusion stands.
+func TestUnprobedGroupsDoNotWithdrawIntolerance(t *testing.T) {
+	r := probeAddr(t, sizeLimitProxy(t, goServer(t, &tls.Config{MaxVersion: tls.VersionTLS12}), 1024))
+	checkStatus(t, r, model.StatusOK)
+	checkMap(t, "groups", r.PQ.Groups, pqGroups(nil))
+	checkTri(t, "intolerance", r.Flags.LargeClientHelloIntolerance, yes)
+	if r.Error != nil {
+		t.Errorf("error = %q, want nil", *r.Error)
+	}
+}
+
 // The browser-like handshake fails twice and the classical one succeeds,
 // but ClientHellos larger than the browser-like one are answered: size
 // isn't the cause, so intolerance is inconclusive and the record says the

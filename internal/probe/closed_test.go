@@ -6,7 +6,11 @@ package probe
 
 import (
 	"crypto/tls"
+	"encoding/binary"
+	"io"
+	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -113,5 +117,136 @@ func TestClassicalAcceptanceNeedsEveryVersionProbeToSayNo(t *testing.T) {
 		if want := "inconclusive probes: connection closed or reset without a TLS alert (TLS 1.1)"; str(r.Error) != want {
 			t.Errorf("quick %v: error = %q, want %q", quick, str(r.Error), want)
 		}
+	}
+}
+
+// alertFront is front (tlsfixture.Front) with one more action: for the
+// n-th connection, a non-zero alert(n) answers its ClientHello with that
+// TLS alert instead of forwarding it.
+func alertFront(t *testing.T, upstream string, alert func(n int) uint8) string {
+	t.Helper()
+	var mu sync.Mutex
+	n := 0
+	return rawServer(t, func(c net.Conn) {
+		hdr := make([]byte, 5)
+		if _, err := io.ReadFull(c, hdr); err != nil {
+			return
+		}
+		body := make([]byte, binary.BigEndian.Uint16(hdr[3:5]))
+		if _, err := io.ReadFull(c, body); err != nil {
+			return
+		}
+		mu.Lock()
+		n++
+		code := alert(n)
+		mu.Unlock()
+		if code != 0 {
+			c.Write([]byte{21, 3, 3, 0, 2, 2, code})
+			return
+		}
+		up, err := net.Dial("tcp", upstream)
+		if err != nil {
+			return
+		}
+		defer up.Close()
+		up.Write(append(hdr, body...))
+		go io.Copy(up, c)
+		io.Copy(c, up)
+	})
+}
+
+const alertInternalError uint8 = 80
+
+// An accepted classical-only fallback (P1b) proves classical key exchange
+// is accepted, whatever the browser-like retry negotiated and whatever the
+// classical probe would have said.
+func TestFallbackAcceptanceProvesClassicalAcceptance(t *testing.T) {
+	for name, later := range map[string]uint8{"reset": 0, "internal_error": alertInternalError} {
+		t.Run(name, func(t *testing.T) {
+			server := goServer(t, &tls.Config{MinVersion: tls.VersionTLS13})
+			var addr string
+			if later == 0 {
+				addr = front(t, server, func(n, _ int) tlsfixture.Action {
+					if n == 1 || n >= 12 {
+						return tlsfixture.Reset
+					}
+					return tlsfixture.Forward
+				})
+			} else {
+				first := front(t, server, func(n, _ int) tlsfixture.Action {
+					if n == 1 {
+						return tlsfixture.Reset
+					}
+					return tlsfixture.Forward
+				})
+				addr = alertFront(t, first, func(n int) uint8 {
+					if n >= 12 {
+						return later
+					}
+					return 0
+				})
+			}
+			r := probeAddr(t, addr)
+			checkStatus(t, r, model.StatusOK)
+			if str(r.PQ.DefaultGroup) != "X25519MLKEM768" {
+				t.Errorf("default_group = %s, want X25519MLKEM768 from the retried browser-like handshake", str(r.PQ.DefaultGroup))
+			}
+			checkTri(t, "classical_accepted", r.PQ.ClassicalAccepted, yes)
+			if r.Probes != 11 { // P1, P1b, P1 again, 5 groups, 3 versions; no classical probe
+				t.Errorf("probes = %d, want 11", r.Probes)
+			}
+
+			// With --quick nothing more is needed: the maximum version and
+			// classical acceptance are both known.
+			o := testOptions()
+			o.Quick = true
+			r = probeWith(t, o, front(t, server, func(n, _ int) tlsfixture.Action {
+				if n == 1 {
+					return tlsfixture.Reset
+				}
+				return tlsfixture.Forward
+			}))
+			checkTri(t, "quick: classical_accepted", r.PQ.ClassicalAccepted, yes)
+			if r.Probes != 3 { // P1, P1b, P1 again
+				t.Errorf("quick: probes = %d, want 3", r.Probes)
+			}
+		})
+	}
+}
+
+// "PQ only" needs every classical door seen shut by a refusal: the alerts
+// RFC 8446 has a server send when it can't agree parameters or a version.
+// Any other alert, on the classical probe or on a version probe, leaves
+// classical acceptance inconclusive.
+func TestClassicalRefusalNeedsARefusalAlert(t *testing.T) {
+	cases := []struct {
+		name  string
+		alert func(n int) uint8 // P1, 5 groups, then V1.2, V1.1, V1.0, then C
+		v     map[string]model.TriState
+	}{
+		{"classical probe", func(n int) uint8 {
+			if n == 10 {
+				return alertInternalError
+			}
+			return 0
+		}, versions(yes, no, no, no)},
+		{"version probes", func(n int) uint8 {
+			if n >= 7 && n <= 9 {
+				return alertInternalError
+			}
+			return 0
+		}, versions(yes, no, no, no)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			server := goServer(t, &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}})
+			r := probeAddr(t, alertFront(t, server, c.alert))
+			checkStatus(t, r, model.StatusOK)
+			checkMap(t, "versions", r.TLS.Versions, c.v)
+			checkTri(t, "classical_accepted", r.PQ.ClassicalAccepted, inc)
+			if want := "inconclusive probes: " + causeOddAlert + " (classical)"; str(r.Error) != want {
+				t.Errorf("error = %q, want %q", str(r.Error), want)
+			}
+		})
 	}
 }
