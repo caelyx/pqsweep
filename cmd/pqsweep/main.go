@@ -194,6 +194,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return usage(errors.New("--parallel-probes must be 1 or more"))
 	case f.rate < 0 || math.IsNaN(f.rate) || math.IsInf(f.rate, 0):
 		return usage(errors.New("--rate must be 0 (no limit) or a positive number"))
+	case f.rate > maxRate:
+		return usage(fmt.Errorf("--rate must be at most %d (new connections per second), or 0 for no limit", maxRate))
 	case f.timeout <= 0:
 		return usage(errors.New("--timeout must be more than 0, e.g. 5s"))
 	case f.connectTimeout <= 0:

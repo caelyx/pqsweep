@@ -136,6 +136,22 @@ func TestNonPositiveTimeoutsAreUsageErrors(t *testing.T) {
 	}
 }
 
+// A --rate too large for naabu's and dnsx's integer rates (it overflowed
+// int above about 9.2e18, giving them a negative rate) is a usage error.
+func TestRateAboveTheMaximumIsAUsageError(t *testing.T) {
+	for _, rate := range []string{"1000001", "9.3e18", "1e300"} {
+		var stdout, stderr strings.Builder
+		code := run(t.Context(), []string{"--rate", rate, "127.0.0.1"}, strings.NewReader(""), &stdout, &stderr, func(string) string { return "" }, terminals{})
+		if code != exitUsage || !strings.Contains(stderr.String(), "--rate must be at most 1000000") {
+			t.Errorf("--rate %s: exit %d, stderr %q", rate, code, stderr.String())
+		}
+	}
+	// The maximum itself is accepted.
+	if o := invokeCancelled(t, []string{"--rate", "1000000", "127.0.0.1"}); o.code == exitUsage {
+		t.Errorf("--rate 1000000: exit %d, stderr %q", o.code, o.stderr)
+	}
+}
+
 // Two outputs on one file interleave into a file that is neither CSV nor
 // JSON Lines.
 func TestOutputsOnTheSameFileAreAUsageError(t *testing.T) {

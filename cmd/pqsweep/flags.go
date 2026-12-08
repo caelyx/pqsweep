@@ -16,6 +16,12 @@ import (
 
 var errHelp = pflag.ErrHelp
 
+// maxRate is the largest --rate. No machine opens anywhere near this many
+// TLS connections a second (each needs its own socket and source port), so
+// it refuses no rate that could be reached; and naabu's and dnsx's rates,
+// which are integers, take it on any platform.
+const maxRate = 1_000_000
+
 type flags struct {
 	file, ports, format, jsonl, csv, sort, colour, failOn string
 	scopePath, resolvers, wordlist, prescan, verifyDNS    string
@@ -61,7 +67,7 @@ func parseFlags(args []string) (*pflag.FlagSet, flags, error) {
 	fs.IntVarP(&f.concurrency, "concurrency", "c", pipeline.DefaultConcurrency, "probe `N` endpoints at once")
 	fs.IntVar(&f.perHost, "per-host", pipeline.DefaultPerHost, "open at most `N` connections at once to one IP address")
 	fs.IntVar(&f.parallelProbes, "parallel-probes", 1, "run up to `N` probes at once for one endpoint (1 is safest: some devices reset a second connection)")
-	fs.Float64Var(&f.rate, "rate", pipeline.DefaultRate, "open at most `N` new connections per second; also the rate given to naabu and dnsx (0: no limit, and those tools use their own defaults)")
+	fs.Float64Var(&f.rate, "rate", pipeline.DefaultRate, "open at most `N` new connections per second, up to "+fmt.Sprint(maxRate)+"; also the rate given to naabu and dnsx (0: no limit, and those tools use their own defaults)")
 	fs.DurationVar(&f.connectTimeout, "connect-timeout", probe.DefaultConnectTimeout, "give up on a TCP connection after `DUR`")
 	fs.DurationVar(&f.timeout, "timeout", probe.DefaultHandshakeTimeout, "give up on a TLS handshake after `DUR`")
 	fs.BoolVar(&f.quick, "quick", false, "same verdict, fewer handshakes: skip probes that can't change it (TLS 1.0/1.1 and spare key-exchange groups are reported not_tested)")
