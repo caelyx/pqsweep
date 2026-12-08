@@ -78,22 +78,22 @@ func (v *Verifier) lookup(ctx context.Context, host string) discover.Lookup {
 	if l, ok := v.cache[host]; ok {
 		return l
 	}
-	var l discover.Lookup
-	switch err := v.wait(ctx); {
-	case err != nil:
+	if v.failures >= verifyGiveUp { // nothing is sent, so nothing waits
+		l := discover.Lookup{Status: model.StatusDNSError, Detail: fmt.Sprintf("not asked: it failed %d times in a row", verifyGiveUp)}
+		v.cache[host] = l
+		return l
+	}
+	if err := v.wait(ctx); err != nil {
 		return discover.Lookup{Status: model.StatusDNSError, Err: err, Detail: "interrupted"}
-	case v.failures >= verifyGiveUp:
-		l = discover.Lookup{Status: model.StatusDNSError, Detail: fmt.Sprintf("not asked: it failed %d times in a row", verifyGiveUp)}
-	default:
-		l = v.r.Resolve(ctx, host)
-		if ctx.Err() != nil {
-			return discover.Lookup{Status: model.StatusDNSError, Err: ctx.Err(), Detail: "interrupted"}
-		}
-		if l.Status == model.StatusDNSError {
-			v.failures++
-		} else {
-			v.failures = 0
-		}
+	}
+	l := v.r.Resolve(ctx, host)
+	if ctx.Err() != nil {
+		return discover.Lookup{Status: model.StatusDNSError, Err: ctx.Err(), Detail: "interrupted"}
+	}
+	if l.Status == model.StatusDNSError {
+		v.failures++
+	} else {
+		v.failures = 0
 	}
 	v.cache[host] = l
 	return l

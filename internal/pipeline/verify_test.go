@@ -161,10 +161,14 @@ func TestVerifyDNSStopsAskingAfterFailures(t *testing.T) {
 		r := servedResult(served{n, "203.0.113.66", "Portal", "p", model.No})
 		in = append(in, intercept(r, model.Interception{Kind: model.InterceptSharedCert, Names: 12}))
 	}
-	v, asked, _ := newTestVerifier(failing)
+	v, asked, waits := newTestVerifier(failing)
 	now, _ := v.Recheck(context.Background(), in, NameOptions{})
 	if len(asked.asked) != 3 || !v.GaveUp() {
 		t.Errorf("asked %v, gave up %v", asked.asked, v.GaveUp())
+	}
+	// Names not asked don't wait for the rate limiter either.
+	if *waits != 3 {
+		t.Errorf("waited for the rate limiter %d times, want 3 (once per lookup sent)", *waits)
 	}
 	last := now[len(now)-1]
 	if last.Status != model.StatusIntercepted || !strings.Contains(last.Interception.VerifyDNS, "not asked: it failed 3 times in a row") {
