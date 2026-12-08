@@ -31,6 +31,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/caelyx/pqsweep/internal/extool"
 	"github.com/caelyx/pqsweep/internal/model"
@@ -389,9 +390,10 @@ func chainSection(out []byte) []byte {
 	return section
 }
 
-// maxName caps a subject or issuer as recorded: names are server-supplied
-// and can be kilobytes long.
-const maxName = 256
+// maxName caps a subject or issuer as recorded, in bytes: names are
+// server-supplied and can be kilobytes long. It is the probe's limit on
+// the names it records from a certificate.
+const maxName = 255
 
 // compare fills oc from openssl's chain, against r, pqsweep's record.
 func compare(oc *model.OpenSSLChain, r model.Result, chain []*x509.Certificate) {
@@ -426,11 +428,18 @@ func compare(oc *model.OpenSSLChain, r model.Result, chain []*x509.Certificate) 
 	}
 }
 
+// capName cuts s to at most maxName bytes and marks the cut with "…", as
+// the probe cuts the names it records. It cuts before a character, not
+// inside one, so valid UTF-8 stays valid.
 func capName(s string) string {
-	if r := []rune(s); len(r) > maxName {
-		return string(r[:maxName]) + "…"
+	if len(s) <= maxName {
+		return s
 	}
-	return s
+	cut := maxName
+	for cut > maxName-utf8.UTFMax && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 func fingerprint(c *x509.Certificate) string {

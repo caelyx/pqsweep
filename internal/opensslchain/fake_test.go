@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/caelyx/pqsweep/internal/model"
 	"github.com/caelyx/pqsweep/internal/probe"
@@ -448,6 +449,27 @@ func TestServerSuppliedNamesAreCappedAndMadeSafe(t *testing.T) {
 		if n := len([]rune(s)); n > maxName+200 {
 			t.Errorf("%s is %d characters; want it capped", what, n)
 		}
+	}
+}
+
+// A subject or issuer is cut by the rule the probe applies to the names it
+// records: at most 255 bytes, before a character rather than inside one,
+// ending "…". Counting characters instead let a name of multi-byte
+// characters run to four times that.
+func TestSubjectAndIssuerAreCutToTheProbesLimit(t *testing.T) {
+	name := "x" + strings.Repeat("é", 400) // a 2-byte character straddles the limit
+	chain := []*x509.Certificate{issueNamed(t, name)}
+	r := printing(t, openSSLStyle(chain)).checker(Options{}).Check(context.Background(), v4, ownRecord(chain))
+	c := r.OpenSSLChain.Certs[0]
+	for what, s := range map[string]string{"subject": c.Subject, "issuer": c.Issuer} {
+		if len(s) > 255+len("…") || !strings.HasSuffix(s, "…") || !utf8.ValidString(s) || model.SafeText(s) != s {
+			t.Errorf("%s is %d bytes (%q…); want valid UTF-8 cut to at most 255 bytes and marked", what, len(s), s[:min(len(s), 12)])
+		}
+	}
+	short := issueNamed(t, "www.example.com")
+	r = printing(t, openSSLStyle([]*x509.Certificate{short})).checker(Options{}).Check(context.Background(), v4, ownRecord([]*x509.Certificate{short}))
+	if got := r.OpenSSLChain.Certs[0].Subject; got != "CN=www.example.com" {
+		t.Errorf("subject = %q, want a short name unchanged", got)
 	}
 }
 
