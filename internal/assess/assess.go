@@ -153,6 +153,7 @@ const (
 	causeInterrupted     = "interrupted"
 	causeError           = "error"
 	causeInconclusive    = "inconclusive"
+	causeIntercepted     = "intercepted"
 )
 
 // statusCause explains a non-ok status: the cause in a word or two, and
@@ -183,12 +184,17 @@ func statusCause(r model.Result) (cause, detail string) {
 	case model.StatusSkippedOutOfScope:
 		return causeOutOfScope, errText
 	case model.StatusNXDomain:
+		if r.DNS != nil && r.DNS.ConfiguredAnswer != nil {
+			return causeNXDomain, errText // what each resolver said
+		}
 		return causeNXDomain, ""
 	case model.StatusDNSError:
 		if r.Cause.Kind == model.CauseLookup && r.Cause.Detail != "" {
 			return causeDNSError, r.Cause.Detail // the row already names the host
 		}
 		return causeDNSError, errText
+	case model.StatusIntercepted:
+		return causeIntercepted, interceptionDetail(r)
 	case model.StatusError:
 		if r.Cause.Kind == model.CauseInterrupted {
 			return causeInterrupted, ""
@@ -238,6 +244,12 @@ func Assess(r model.Result) model.Assessment {
 		if r.Flags.MTLSRequired == model.Yes {
 			reason += " · client certificate required"
 		}
+		if tier != model.TierNotAssessed && r.Cert != nil && r.Cert.CoversName != nil && *r.Cert.CoversName == model.No {
+			reason += " · " + coverageNote
+		}
+		if tier != model.TierNotAssessed && r.DNS != nil && r.DNS.ConfiguredAnswer != nil {
+			reason += " · " + verifiedNote(r.DNS)
+		}
 		if tier != model.TierNotAssessed { // as for the count and --fail-on (HasP256CA)
 			reason += certKeyNotes(r.CertKeys) + crossCheckNote(r.OpenSSLChain)
 		}
@@ -259,10 +271,10 @@ func verdict(c model.Classification, t model.Tier, reason string) model.Assessme
 }
 
 // FailOn is the --fail-on condition set.
-type FailOn struct{ amber, red, legacy, p256CA bool }
+type FailOn struct{ amber, red, legacy, p256CA, intercepted bool }
 
-// ParseFailOn parses a comma-separated list of amber, red, legacy and
-// p256-ca.
+// ParseFailOn parses a comma-separated list of amber, red, legacy,
+// p256-ca and intercepted.
 func ParseFailOn(s string) (FailOn, error) {
 	var f FailOn
 	if strings.TrimSpace(s) == "" {
@@ -278,8 +290,10 @@ func ParseFailOn(s string) (FailOn, error) {
 			f.legacy = true
 		case "p256-ca":
 			f.p256CA = true
+		case "intercepted":
+			f.intercepted = true
 		default:
-			return FailOn{}, fmt.Errorf("--fail-on: unknown condition %q (want amber, red, legacy, p256-ca, reconfigure or upgrade)", strings.TrimSpace(part))
+			return FailOn{}, fmt.Errorf("--fail-on: unknown condition %q (want amber, red, legacy, p256-ca, intercepted, reconfigure or upgrade)", strings.TrimSpace(part))
 		}
 	}
 	return f, nil
@@ -294,8 +308,11 @@ func (f FailOn) Triggered(r model.Result) bool {
 	t := r.Assessment.Tier
 	return (f.amber && (t == model.TierReconfigure || t == model.TierUpgrade)) ||
 		(f.red && t == model.TierUpgrade) ||
-		(f.legacy && r.Flags.LegacyTLS == model.Yes) ||
-		(f.p256CA && HasP256CA(r))
+		// An intercepted endpoint's TLS versions are the block page's, not
+		// the name's.
+		(f.legacy && r.Flags.LegacyTLS == model.Yes && r.Status != model.StatusIntercepted) ||
+		(f.p256CA && HasP256CA(r)) ||
+		(f.intercepted && r.Status == model.StatusIntercepted)
 }
 
 // HasP256CA reports whether r is an assessed endpoint whose served chain

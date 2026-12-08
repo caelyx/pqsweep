@@ -2,6 +2,9 @@ package assess
 
 import (
 	"fmt"
+	"net"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/caelyx/pqsweep/internal/model"
@@ -163,4 +166,132 @@ func CrossCheckSummary(tool string, rs []model.Result) string {
 		verb(counts[model.OpenSSLDifferentCert], "was sent a different server certificate", "were sent a different server certificate"),
 		verb(counts[model.OpenSSLFailed], "failed", "failed"),
 	}, " · ") + " (details: openssl_chain in JSON Lines; openssl_result and openssl_detail in the CSV)"
+}
+
+// coverageNote is the note for an assessed endpoint whose certificate
+// doesn't cover the name sent. It never changes the tier: third-party SaaS
+// and CDN content certificates often don't.
+const coverageNote = "certificate doesn't cover this name"
+
+// interceptionDetail states the evidence behind status intercepted: what
+// was observed first, then what it probably means.
+func interceptionDetail(r model.Result) string {
+	ic := r.Interception
+	if ic == nil {
+		return ""
+	}
+	cert := ""
+	if r.Cert != nil && r.Cert.SubjectCN != "" {
+		cert = " (" + strconvQuote(r.Cert.SubjectCN) + ")"
+	}
+	var s string
+	switch ic.Kind {
+	case model.InterceptSharedCert:
+		s = fmt.Sprintf("%d names at this address got one certificate%s that covers none of them; the DNS answer is probably a filter's, not the name's", ic.Names, cert)
+		if ic.Product != "" {
+			s += " · the certificate is the " + ic.Product + "'s block-page certificate"
+		}
+	case model.InterceptCertSignature:
+		s = "the certificate served" + cert + " is the " + ic.Product + "'s block-page certificate, and doesn't cover this name; the DNS answer is a filter's, not the name's"
+	case model.InterceptAddrSignature:
+		s = "the DNS answer, " + r.IP + ", is " + Article(ic.Product) + " " + ic.Product + " block-page address, so it wasn't probed; the answer is a filter's, not the name's"
+	case model.InterceptAnswersEverything:
+		s = "the resolver also gave this answer, " + r.IP + ", for a made-up name that can't exist, so it wasn't probed; the answer is probably the resolver's, not the name's"
+	}
+	if ic.VerifyDNS != "" {
+		s += " · --verify-dns: " + ic.VerifyDNS
+	}
+	return s
+}
+
+// strconvQuote quotes s with plain double quotes. s has already passed
+// through model.SafeText, so it holds nothing that needs escaping for a
+// terminal.
+func strconvQuote(s string) string { return `"` + s + `"` }
+
+// Article is "a" or "an" for word, which is a product name.
+func Article(word string) string {
+	if word != "" && strings.ContainsRune("AEIOU", rune(word[0])) {
+		return "an"
+	}
+	return "a"
+}
+
+// InterceptionSummary is the table's lines on endpoints whose DNS answer
+// looks like a substitute: one line for each address and certificate, most
+// endpoints first. Each says what was observed, then what it means for
+// the verdicts.
+func InterceptionSummary(rs []model.Result) []string {
+	type key struct {
+		kind    model.InterceptKind
+		ip      string
+		port    int
+		fp      string
+		product string
+		kept    bool // a group inside --scope: verdicts stand
+	}
+	counts := map[key]int{}
+	var order []key
+	for _, r := range rs {
+		ic := r.Interception
+		if ic == nil {
+			continue
+		}
+		k := key{ic.Kind, r.IP, r.Port, r.CertFingerprint(), ic.Product, r.Status != model.StatusIntercepted}
+		if ic.Kind == model.InterceptAddrSignature || ic.Kind == model.InterceptAnswersEverything {
+			k.port = 0 // the DNS answer, whatever the port: their lines name no port
+		}
+		if counts[k] == 0 {
+			order = append(order, k)
+		}
+		counts[k]++
+	}
+	slices.SortStableFunc(order, func(a, b key) int { return counts[b] - counts[a] })
+	var lines []string
+	for _, k := range order {
+		n := counts[k]
+		endpoints := fmt.Sprintf("%d endpoints", n)
+		if n == 1 {
+			endpoints = "1 endpoint"
+		}
+		at := k.ip
+		if k.port != 443 {
+			at = net.JoinHostPort(k.ip, strconv.Itoa(k.port))
+		}
+		var s string
+		switch k.kind {
+		case model.InterceptSharedCert:
+			share := "share"
+			if n == 1 {
+				share = "shares"
+			}
+			s = fmt.Sprintf("%s at %s %s one certificate that covers none of their names", endpoints, at, share)
+			switch {
+			case k.kept:
+				s += " (verdicts kept: the address is inside --scope)"
+			case k.product != "":
+				s += " (not assessed: possible DNS block page; the certificate is the " + k.product + "'s block-page certificate)"
+			default:
+				s += " (not assessed: possible DNS block page)"
+			}
+		case model.InterceptCertSignature:
+			was := "were"
+			if n == 1 {
+				was = "was"
+			}
+			s = fmt.Sprintf("%s at %s %s served the %s's block page (not assessed)", endpoints, at, was, k.product)
+		case model.InterceptAddrSignature:
+			s = fmt.Sprintf("%s resolved to %s, %s %s block-page address (not assessed, not probed)", endpoints, k.ip, Article(k.product), k.product)
+		case model.InterceptAnswersEverything:
+			s = fmt.Sprintf("%s resolved to %s, which the resolver also gives for names that can't exist (not assessed, not probed)", endpoints, k.ip)
+		}
+		lines = append(lines, s)
+	}
+	return lines
+}
+
+// verifiedNote says that the address probed came from --verify-dns, and
+// what the configured resolver had answered.
+func verifiedNote(d *model.DNSInfo) string {
+	return "address from " + strings.TrimPrefix(d.Resolver, "verify-dns ") + " via --verify-dns (the configured resolver answered " + strings.Join(d.ConfiguredAnswer, ", ") + ")"
 }

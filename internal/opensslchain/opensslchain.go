@@ -380,11 +380,11 @@ func compare(oc *model.OpenSSLChain, r model.Result, chain []*x509.Certificate) 
 	}
 	theirs := probe.ChainKeys(chain)
 	match := model.ServerCertDifferent
-	if r.CertSHA256 != "" && r.CertSHA256 == oc.Certs[0].SHA256 {
+	if fp := r.CertFingerprint(); fp != "" && fp == oc.Certs[0].SHA256 {
 		match = model.ServerCertSame
 	}
 	ownKey := model.NotTested
-	if r.CertSHA256 != "" {
+	if r.CertFingerprint() != "" {
 		ownKey = yesNo(r.CertKeys.LeafP256)
 	}
 	oc.ServerCert = &match

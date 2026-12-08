@@ -26,6 +26,10 @@ const (
 	StatusSkippedOutOfScope Status = "skipped_out_of_scope"
 	StatusHandshakeFailed   Status = "handshake_failed"
 	StatusError             Status = "error"
+	// StatusIntercepted: evidence says the DNS answer for the name was a
+	// filter's or a resolver's substitute, not the name's own, so what
+	// was probed (if anything) says nothing about the name.
+	StatusIntercepted Status = "intercepted"
 )
 
 // Source says how an endpoint's name or address was found.
@@ -86,6 +90,7 @@ type Result struct {
 	IP         string     `json:"ip"`
 	Port       int        `json:"port"`
 	CNAMEChain []string   `json:"cname_chain"`
+	DNS        *DNSInfo   `json:"dns"`
 	Scope      Scope      `json:"scope"`
 	Status     Status     `json:"status"`
 	Error      *string    `json:"error"`
@@ -112,11 +117,66 @@ type Result struct {
 	// reason carries it.
 	CertKeys CertKeys `json:"-"`
 
-	// CertSHA256 is the SHA-256 fingerprint, in lower-case hex, of the
-	// server certificate recorded in Cert; empty when none was. The
-	// --openssl cross-check compares it with OpenSSL's. It isn't part of
-	// the output.
-	CertSHA256 string `json:"-"`
+	// Interception is the evidence that the DNS answer for the name
+	// wasn't the name's own, for internal/assess and the table summary;
+	// nil when there is none. With status intercepted the verdict was
+	// never established. With status ok it is a shared-certificate group
+	// at an address inside --scope: the results stand, and the summary
+	// names the group. It isn't part of the output: the reason carries it.
+	Interception *Interception `json:"-"`
+}
+
+// CertFingerprint is the SHA-256 fingerprint of the server certificate
+// recorded in Cert, or "" if none was.
+func (r Result) CertFingerprint() string {
+	if r.Cert == nil {
+		return ""
+	}
+	return r.Cert.SHA256
+}
+
+// DNSInfo is how a name's address was found.
+type DNSInfo struct {
+	// Resolver answered the name: "system" (the system's configuration),
+	// a --resolvers entry as "ip:port", or "verify-dns ip:port".
+	Resolver string `json:"resolver"`
+	// ConfiguredAnswer is what the configured resolver answered, when
+	// --verify-dns replaced it; nil (null) otherwise.
+	ConfiguredAnswer []string `json:"configured_answer"`
+}
+
+// InterceptKind is the kind of evidence that a DNS answer was a
+// substitute.
+type InterceptKind int
+
+const (
+	// InterceptSharedCert: at least SuspectGroupMin names at one address
+	// and port were served one certificate that covers none of them.
+	InterceptSharedCert InterceptKind = iota + 1
+	// InterceptCertSignature: the certificate served is a known block
+	// page's.
+	InterceptCertSignature
+	// InterceptAddrSignature: the DNS answer is a known block-page
+	// address. Nothing was probed.
+	InterceptAddrSignature
+	// InterceptAnswersEverything: the resolver gave the same answer for a
+	// name that can't exist. Nothing was probed.
+	InterceptAnswersEverything
+)
+
+// Interception is the evidence behind status intercepted.
+type Interception struct {
+	Kind InterceptKind
+	// Names, with InterceptSharedCert, is how many distinct names at the
+	// address and port were served the certificate.
+	Names int
+	// Product names the filter a signature identifies ("FortiGuard DNS
+	// filter"); empty when none matched.
+	Product string
+	// VerifyDNS, after --verify-dns, says what the second resolver
+	// answered for a name left intercepted ("the same answer", "no
+	// answer").
+	VerifyDNS string
 }
 
 // CAKeyFinding says what a served certificate chain shows about ECDSA P-256
@@ -236,6 +296,12 @@ type Cert struct {
 	NotAfter     time.Time `json:"not_after"`
 	PublicKeyAlg string    `json:"public_key_alg"`
 	SignatureAlg string    `json:"signature_alg"`
+	IssuerCN     string    `json:"issuer_cn"`
+	// SHA256 is the certificate's fingerprint, in lower-case hex.
+	SHA256 string `json:"sha256"`
+	// CoversName says whether the certificate covers the name sent as
+	// SNI; nil (null) when none was sent.
+	CoversName *TriState `json:"covers_name"`
 }
 
 // Assessment is the verdict from internal/assess.

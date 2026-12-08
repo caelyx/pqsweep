@@ -344,3 +344,43 @@ func TestLiveEnabled(t *testing.T) {
 		}
 	}
 }
+
+// Records held back for the shared-certificate check count as done on the
+// bar, and the tally says how many are waiting, so a held group neither
+// stalls the bar nor shows a verdict early.
+func TestLiveCountsHeldRecords(t *testing.T) {
+	l, buf, advance := testLive(80, 24, false)
+	l.Start(10)
+	advance(6 * time.Second)
+	l.Add(res("www.example.com", "203.0.113.1", 443, model.TierGood, "PQ preferred (X25519MLKEM768)"))
+	l.Held(4)
+	screen := vt.Render(buf.String())
+	last := screen[len(screen)-1]
+	if tally := screen[len(screen)-2]; tally != "  1 GOOD · 0 RECONFIGURE · 0 UPGRADE · 0 not assessed · 4 held back" {
+		t.Errorf("tally %q", tally)
+	}
+	if !strings.Contains(last, "  50%   5/10") {
+		t.Errorf("bar %q; want 5 of 10 done", last)
+	}
+	l.Held(0)
+	l.Add(res("a.example.com", "203.0.113.1", 443, model.TierGood, "x"))
+	screen = vt.Render(buf.String())
+	if tally := screen[len(screen)-2]; strings.Contains(tally, "held") {
+		t.Errorf("tally %q still mentions held records", tally)
+	}
+}
+
+// Expect changes the total when held records are replaced by a different
+// number (--verify-dns), so done never runs past it.
+func TestLiveExpectChangesTheTotal(t *testing.T) {
+	l, buf, _ := testLive(80, 24, false)
+	l.Start(10)
+	l.Held(4)
+	l.Held(0)
+	l.Expect(-2)
+	l.Add(res("www.example.com", "203.0.113.1", 443, model.TierGood, "x"))
+	screen := vt.Render(buf.String())
+	if last := screen[len(screen)-1]; !strings.Contains(last, "1/8") {
+		t.Errorf("bar %q; want 1 of 8 done", last)
+	}
+}

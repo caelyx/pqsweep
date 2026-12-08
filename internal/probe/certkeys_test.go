@@ -497,11 +497,14 @@ func TestProbeRecordsTheServerCertificateFingerprint(t *testing.T) {
 	addr := fx.GoServer(t, &tls.Config{Certificates: []tls.Certificate{cert}})
 	r := probeAddr(t, addr)
 	sum := sha256.Sum256(cert.Certificate[0])
-	if want := hex.EncodeToString(sum[:]); r.CertSHA256 != want {
-		t.Errorf("CertSHA256 = %q, want %q", r.CertSHA256, want)
+	if want := hex.EncodeToString(sum[:]); r.CertFingerprint() != want {
+		t.Errorf("cert.sha256 = %q, want %q", r.CertFingerprint(), want)
 	}
-	if unreached := Blank(model.Endpoint{}, time.Now()); unreached.CertSHA256 != "" {
-		t.Errorf("a blank record has CertSHA256 %q", unreached.CertSHA256)
+	if r.Cert.IssuerCN == "" || r.Cert.IssuerCN == r.Cert.SubjectCN {
+		t.Errorf("cert.issuer_cn = %q; want the issuing CA's CN", r.Cert.IssuerCN)
+	}
+	if unreached := Blank(model.Endpoint{}, time.Now()); unreached.CertFingerprint() != "" {
+		t.Errorf("a blank record has a fingerprint %q", unreached.CertFingerprint())
 	}
 }
 

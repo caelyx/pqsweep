@@ -49,7 +49,7 @@ func TestResultSanitised(t *testing.T) {
 		FQDN:       strp("www.example.com"),
 		Error:      strp(bad),
 		CNAMEChain: []string{bad},
-		Cert:       &Cert{SubjectCN: bad, SANs: []string{"ok.test", bad}},
+		Cert:       &Cert{SubjectCN: bad, SANs: []string{"ok.test", bad}, IssuerCN: bad},
 		OpenSSLChain: &OpenSSLChain{
 			Error: strp(bad), Tool: bad, ToolPath: bad,
 			Certs: []ChainCert{{Subject: bad, Issuer: bad, PublicKeyAlg: bad, SignatureAlg: bad, SHA256: bad}},
@@ -60,6 +60,7 @@ func TestResultSanitised(t *testing.T) {
 	for name, got := range map[string]string{
 		"error": *s.Error, "cname_chain": s.CNAMEChain[0], "cert.subject_cn": s.Cert.SubjectCN,
 		"cert.sans":                          strings.Join(s.Cert.SANs, ","),
+		"cert.issuer_cn":                     s.Cert.IssuerCN,
 		"openssl_chain.error":                *oc.Error,
 		"openssl_chain.tool":                 oc.Tool,
 		"openssl_chain.tool_path":            oc.ToolPath,
