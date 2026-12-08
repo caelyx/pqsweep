@@ -198,6 +198,12 @@ type Options struct {
 	PerHost     int           // endpoints in flight per IP (default 2)
 	Grace       time.Duration // after an interrupt, how long in-flight probes may finish (default 5 s)
 	Tool        model.Tool    // stamped on every record
+	// CrossCheck, if set, runs after each probe that completed (status
+	// ok) and wasn't cut short, while the endpoint still holds its
+	// --per-host admission, and returns the record with what it adds (the
+	// --openssl cross-check). An interrupt while it runs stops it, but
+	// never changes the probe's own status: that was already settled.
+	CrossCheck func(ctx context.Context, ep model.Endpoint, r model.Result) model.Result
 }
 
 // Run probes every job and passes each assessed record to emit, from a
@@ -255,7 +261,7 @@ func Run(ctx context.Context, jobs iter.Seq[Job], p probe.Prober, o Options, emi
 			break
 		}
 		g.Go(func() error {
-			if r, ok := process(ctx, probeCtx, j, p, admission, o.Tool); ok {
+			if r, ok := process(ctx, probeCtx, j, p, admission, o); ok {
 				results <- r
 			}
 			return nil
@@ -267,7 +273,8 @@ func Run(ctx context.Context, jobs iter.Seq[Job], p probe.Prober, o Options, emi
 	return ctx.Err() != nil
 }
 
-func process(ctx, probeCtx context.Context, j Job, p probe.Prober, admission *HostLimiter, tool model.Tool) (r model.Result, emit bool) {
+func process(ctx, probeCtx context.Context, j Job, p probe.Prober, admission *HostLimiter, o Options) (r model.Result, emit bool) {
+	tool := o.Tool
 	// One misbehaving endpoint must not take down the whole sweep.
 	defer func() {
 		if v := recover(); v != nil {
@@ -290,11 +297,15 @@ func process(ctx, probeCtx context.Context, j Job, p probe.Prober, admission *Ho
 		if err != nil {
 			return r, false // interrupted while waiting for its IP's turn
 		}
+		cut := false
 		func() {
 			defer release() // also when the probe panics
 			r = p.Probe(probeCtx, j.Endpoint)
+			if cut = probeCtx.Err() != nil; !cut && o.CrossCheck != nil && r.Status == model.StatusOK {
+				r = o.CrossCheck(probeCtx, j.Endpoint, r)
+			}
 		}()
-		if probeCtx.Err() != nil {
+		if cut {
 			r.Status, r.Cause = model.StatusError, model.Cause{Kind: model.CauseInterrupted}
 			msg := "interrupted"
 			r.Error = &msg
