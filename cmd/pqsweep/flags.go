@@ -128,8 +128,9 @@ Exit status:
   1    usage or configuration error (including a missing external tool)
   2    a --fail-on condition was met
   3    interrupted, an output failed, or a fatal error (the results so far
-       are written; a run stopped while it reads targets, enumerates or
-       resolves names has none, and leaves existing output files as they were)
+       are written; a run stopped while it reads targets, enumerates,
+       resolves names or prescans has none, and leaves existing output files
+       as they were)
   4    nothing could be assessed
   130  stopped at once by a second Ctrl-C: no table or CSV is written (JSON
        Lines already written are kept); a second SIGTERM, SIGHUP or SIGQUIT
