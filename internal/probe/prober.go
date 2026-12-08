@@ -20,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/caelyx/pqsweep/internal/model"
 )
@@ -943,34 +944,63 @@ func isPQ(id tls.CurveID) bool {
 	return ok && g.PQ
 }
 
-// maxSANs is the most subject alternative names recorded from one
-// certificate. A certificate can carry thousands; a real one rarely has
-// more than this, and a record of hundreds of kilobytes breaks line-based
-// consumers.
-const maxSANs = 100
+// Limits on the names recorded from one certificate. A certificate can
+// carry thousands of names, each of any length; a real one rarely has more
+// than maxSANs, and a DNS name has at most 253 bytes. A record of hundreds
+// of kilobytes breaks line-based consumers.
+const (
+	maxSANs    = 100     // subject alternative names listed
+	maxSANText = 8 << 10 // bytes of them, as printed (model.SafeText)
+	maxNameLen = 255     // bytes of each name, and of each common name
+)
 
 // certInfo records the leaf certificate's metadata (recorded, not
-// assessed). Names beyond maxSANs are counted, not listed: the last entry
-// then says how many were left out. The text is the server's own, and is
-// made safe to print where the record is finalised (model.SafeText).
+// assessed). A name longer than maxNameLen is cut, and ends in "…". Names
+// beyond maxSANs, or beyond maxSANText of text, are counted, not listed:
+// the last entry then says how many were left out. The text is the
+// server's own, and is made safe to print where the record is finalised
+// (model.SafeText); the limit on the total is on that printed form, in
+// which an unprintable byte takes four.
 func certInfo(c *x509.Certificate) model.Cert {
-	sans := append([]string{}, c.DNSNames...)
+	names := append([]string{}, c.DNSNames...)
 	for _, ip := range c.IPAddresses {
-		sans = append(sans, ip.String())
+		names = append(names, ip.String())
 	}
-	if more := len(sans) - maxSANs; more > 0 {
-		sans = append(sans[:maxSANs], fmt.Sprintf("… (%d more not recorded)", more))
+	sans := []string{} // [] in JSON when there are none, not null
+	text := 0
+	for i, n := range names {
+		n = clip(n)
+		text += len(model.SafeText(n))
+		if i == maxSANs || text > maxSANText {
+			sans = append(sans, fmt.Sprintf("… (%d more not recorded)", len(names)-i))
+			break
+		}
+		sans = append(sans, n)
 	}
 	sum := sha256.Sum256(c.Raw)
 	return model.Cert{
-		SubjectCN:    c.Subject.CommonName,
-		IssuerCN:     c.Issuer.CommonName,
+		SubjectCN:    clip(c.Subject.CommonName),
+		IssuerCN:     clip(c.Issuer.CommonName),
 		SHA256:       hex.EncodeToString(sum[:]),
 		SANs:         sans,
 		NotAfter:     c.NotAfter.UTC(),
 		PublicKeyAlg: PublicKeyAlg(c),
 		SignatureAlg: c.SignatureAlgorithm.String(),
 	}
+}
+
+// clip cuts s to at most maxNameLen bytes and marks the cut with "…". It
+// cuts before a character, not inside one, so that valid UTF-8 stays
+// valid and isn't then escaped as invalid bytes (model.SafeText).
+func clip(s string) string {
+	if len(s) <= maxNameLen {
+		return s
+	}
+	cut := maxNameLen
+	for cut > maxNameLen-utf8.UTFMax && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 // PublicKeyAlg names a certificate's public key algorithm as the output
