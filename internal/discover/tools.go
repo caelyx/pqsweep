@@ -118,6 +118,11 @@ func tempList(pattern string, lines []string) (string, error) {
 // architecture, tool version and a machine-id hash.
 const noUpdateCheck = "-duc"
 
+// noCloudUpload is added to every tool's environment, overriding any
+// setting inherited from pqsweep's: naabu (v2.8.0) uploads its results to
+// ProjectDiscovery's cloud when ENABLE_CLOUD_UPLOAD is true.
+const noCloudUpload = "ENABLE_CLOUD_UPLOAD=false"
+
 // runTool runs an external tool, passing each line of its standard output
 // to onLine as it arrives (lines may be any length); onLine reports whether
 // it could read the line. Cancelling ctx kills the tool's whole process
@@ -134,6 +139,7 @@ func runTool(ctx context.Context, path, name, hint string, warn func(string), on
 		return err
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = append(os.Environ(), noCloudUpload) // the last setting of a variable wins
 	cmd.SysProcAttr = extool.ProcAttr()
 	cmd.Cancel = func() error { return extool.KillGroup(cmd.Process.Pid) }
 	cmd.WaitDelay = extool.WaitDelay

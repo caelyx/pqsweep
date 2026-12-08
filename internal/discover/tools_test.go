@@ -215,3 +215,18 @@ func TestDroppedNameSampleIsEscapedOnce(t *testing.T) {
 		t.Errorf("warning = %q; want single backslashes and no raw control characters", w[0])
 	}
 }
+
+// naabu uploads its results to ProjectDiscovery's cloud when
+// ENABLE_CLOUD_UPLOAD is true in its environment, so no tool is run with
+// it on, whatever pqsweep's own environment says.
+func TestToolsAreRunWithCloudUploadOff(t *testing.T) {
+	t.Setenv("ENABLE_CLOUD_UPLOAD", "true")
+	seen := filepath.Join(t.TempDir(), "env")
+	body := `echo "${ENABLE_CLOUD_UPLOAD-unset}" >> '` + seen + "'\n"
+	Subfinder{Path: script(t, "subfinder", body)}.Enumerate(context.Background(), "example.com")
+	DNSX{Path: script(t, "dnsx", body), Wordlist: "w", Resolvers: []string{"127.0.0.1:53"}}.Enumerate(context.Background(), "example.com")
+	Naabu{Path: script(t, "naabu", body)}.Open(context.Background(), []netip.AddrPort{netip.MustParseAddrPort("10.0.0.1:443")})
+	if got := lines(t, seen); !slices.Equal(got, []string{"false", "false", "false"}) {
+		t.Errorf("ENABLE_CLOUD_UPLOAD as subfinder, dnsx and naabu saw it: %q; want false for each", got)
+	}
+}
