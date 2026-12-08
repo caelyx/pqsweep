@@ -233,6 +233,13 @@ func (t *tableWriter) Flush(fin Finish) error {
 	for _, s := range assess.InterceptionSummary(t.rs) { // every result, shown or not
 		note(s, "")
 	}
+	var zt ZcryptoTally // every result, shown or not
+	for _, r := range t.rs {
+		zt.Add(r)
+	}
+	if s := zt.Summary(); s != "" {
+		note(s, "")
+	}
 	p256CA := 0 // every result, shown or not, as in the summary
 	for _, r := range t.rs {
 		if assess.HasP256CA(r) {

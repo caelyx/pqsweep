@@ -452,6 +452,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	probing.Store(true)
 	live.Start(count)
 	assessed, hidden, failed := 0, 0, false
+	var zcrypto report.ZcryptoTally // zcrypto probes cut short by a server's handshake
 	// Every record reaches the outputs, the live view and --fail-on
 	// through the grouper, once, with its final status: records that may
 	// be in a suspect shared-certificate group are held until their
@@ -470,6 +471,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			assessed++
 		}
 		failed = failed || failOn.Triggered(r)
+		if zcrypto.Add(r) {
+			log.Warn(report.ZcryptoDeclinedNow)
+		}
 	}
 	// With --verify-dns, names the probes show were intercepted wait for
 	// the second resolver.
@@ -553,6 +557,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 	if invalid > 0 {
 		log.Warn(fmt.Sprintf("%s skipped (see above); use --strict to stop on invalid targets", plural(invalid, "invalid target")))
+	}
+	if s := zcrypto.Warning(); s != "" {
+		log.Warn(s)
 	}
 	switch {
 	case outs.err != nil:

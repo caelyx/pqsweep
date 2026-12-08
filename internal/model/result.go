@@ -124,6 +124,26 @@ type Result struct {
 	// at an address inside --scope: the results stand, and the summary
 	// names the group. It isn't part of the output: the reason carries it.
 	Interception *Interception `json:"-"`
+
+	// Zcrypto says whether zcrypto probes of the endpoint were cut short,
+	// for the warning at the end of a run and the table summary. It isn't
+	// part of the output: the record's error gives the same causes.
+	Zcrypto ZcryptoCutShort `json:"-"`
+}
+
+// ZcryptoCutShort says how zcrypto probes of an endpoint were cut short.
+// zcrypto does CPU work that no deadline interrupts, so a handshake that
+// overruns the timeout is abandoned and left to finish, and while too many
+// abandoned handshakes are still running, new zcrypto probes of every
+// endpoint are declined. Either leaves those probes inconclusive.
+type ZcryptoCutShort struct {
+	// Abandoned: the endpoint's handshake made zcrypto overrun the
+	// timeout (possibly on purpose), and was abandoned. No more zcrypto
+	// probes of it were attempted.
+	Abandoned bool
+	// Declined: zcrypto probes of the endpoint weren't attempted, as too
+	// many abandoned handshakes were still running.
+	Declined bool
 }
 
 // CertFingerprint is the SHA-256 fingerprint of the server certificate
