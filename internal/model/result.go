@@ -113,8 +113,8 @@ type Result struct {
 	Cause Cause `json:"-"`
 
 	// CertKeys is what the served certificate chain shows about ECDSA
-	// P-256 keys, for internal/assess. It isn't part of the output: the
-	// reason carries it.
+	// P-256 keys, for internal/assess. It isn't part of the output: an
+	// assessed endpoint's assessment carries it.
 	CertKeys CertKeys `json:"-"`
 
 	// Interception is the evidence that the DNS answer for the name
@@ -218,7 +218,7 @@ func (f CAKeyFinding) String() string {
 	return "unknown"
 }
 
-// MarshalText writes a finding as the --openssl cross-check reports it
+// MarshalText writes a finding as the output reports it
 // ("issuing_inferred").
 func (f CAKeyFinding) MarshalText() ([]byte, error) {
 	switch f {
@@ -310,6 +310,13 @@ type Assessment struct {
 	Tier           Tier            `json:"tier"`
 	TierRank       int             `json:"tier_rank"`
 	Reason         string          `json:"reason"`
+	// P256CA is the strongest finding about ECDSA P-256 CA keys in the
+	// served chain, the one the reason's CA note gives (CAKeyNone if
+	// none). ServerKeyP256 says whether the server certificate's own key
+	// is ECDSA P-256; NotTested if none was recorded. Both are nil (null)
+	// for an endpoint that wasn't assessed, which gets no notes.
+	P256CA        *CAKeyFinding `json:"p256_ca"`
+	ServerKeyP256 *TriState     `json:"server_key_p256"`
 
 	// Cause names why a NOT_ASSESSED endpoint wasn't assessed, in a word
 	// or two ("timeout", "closed"), for the table summary to group on.

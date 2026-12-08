@@ -1,6 +1,7 @@
 package assess
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -447,6 +448,62 @@ func TestCertKeyNotesNotOnUnassessedEndpoints(t *testing.T) {
 	assessed.CertKeys = model.CertKeys{LeafP256: true}
 	if HasP256CA(assessed) {
 		t.Error("HasP256CA = true for a P-256 server key alone")
+	}
+}
+
+// assessment.p256_ca and assessment.server_key_p256 say what the notes
+// say, for the same endpoints as the table's count and --fail-on p256-ca:
+// they are null for an endpoint that wasn't assessed.
+func TestAssessmentRecordsTheP256Findings(t *testing.T) {
+	withCert := func(r model.Result) model.Result {
+		r.Cert = &model.Cert{SHA256: "ab"}
+		return r
+	}
+	good := build(spec{defaultGroup: "X25519MLKEM768", groups: map[string]model.TriState{"X25519MLKEM768": yes}, classical: yes, v13: yes})
+	inconclusive := build(spec{defaultGroup: "X25519", groups: map[string]model.TriState{"SecP256r1MLKEM768": inc}, classical: yes, v13: yes})
+	for _, base := range []struct {
+		name string
+		r    model.Result
+	}{
+		{"assessed", withCert(good)},
+		{"assessed, no certificate recorded", good},
+		{"inconclusive", withCert(inconclusive)},
+		{"unreachable", withCert(model.Result{Status: model.StatusTimeout})},
+		{"intercepted", withCert(model.Result{Status: model.StatusIntercepted})},
+	} {
+		for f := model.CAKeyNone; f <= model.CAKeyIssuing; f++ {
+			for _, leaf := range []bool{false, true} {
+				r := base.r
+				if r.Cert == nil && (f != model.CAKeyNone || leaf) {
+					continue // the keys are read from the certificate recorded
+				}
+				r.CertKeys = model.CertKeys{CA: f, LeafP256: leaf}
+				r.Assessment = Assess(r)
+				a := r.Assessment
+				name := fmt.Sprintf("%s, %v, server key P-256 %v", base.name, f, leaf)
+				if a.Tier == model.TierNotAssessed {
+					if a.P256CA != nil || a.ServerKeyP256 != nil {
+						t.Errorf("%s: p256_ca %v, server_key_p256 %v; want null for NOT_ASSESSED", name, a.P256CA, a.ServerKeyP256)
+					}
+				} else {
+					wantKey := model.NotTested
+					if r.Cert != nil {
+						wantKey = map[bool]model.TriState{false: model.No, true: model.Yes}[leaf]
+					}
+					if a.P256CA == nil || *a.P256CA != f || a.ServerKeyP256 == nil || *a.ServerKeyP256 != wantKey {
+						t.Errorf("%s: p256_ca %v, server_key_p256 %v; want %v, %v", name, a.P256CA, a.ServerKeyP256, f, wantKey)
+					}
+				}
+				hasCA := a.P256CA != nil && *a.P256CA != model.CAKeyNone
+				if hasCA != HasP256CA(r) || hasCA != strings.Contains(a.Reason, "CA key") {
+					t.Errorf("%s: p256_ca %v, but HasP256CA %v and reason %q", name, a.P256CA, HasP256CA(r), a.Reason)
+				}
+				hasKey := a.ServerKeyP256 != nil && *a.ServerKeyP256 == model.Yes
+				if hasKey != strings.Contains(a.Reason, leafKeyNote) {
+					t.Errorf("%s: server_key_p256 %v, but reason %q", name, a.ServerKeyP256, a.Reason)
+				}
+			}
+		}
 	}
 }
 

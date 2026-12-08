@@ -90,7 +90,7 @@ func TestCSVWithCrossCheckMatchesGolden(t *testing.T) {
 	writeAll(t, NewCSV(&buf, CSVOptions{Order: OrderBest, OpenSSL: true}), rs, time.Second)
 	checkGolden(t, "report_openssl.csv.golden", buf.String())
 	head, _, _ := strings.Cut(buf.String(), "\r\n")
-	if !strings.HasSuffix(head, ",covers_name,openssl_result,openssl_detail") {
+	if !strings.HasSuffix(head, ",server_key_p256,openssl_result,openssl_detail") {
 		t.Errorf("header = %q", head)
 	}
 }

@@ -349,7 +349,7 @@ func csvHeader() []string {
 	}
 	return append(h, "classical_accepted", "large_clienthello_intolerance", "mtls_required",
 		"status", "scope", "source", "cname_chain", "scanned_at",
-		"resolver", "covers_name")
+		"resolver", "covers_name", "p256_ca", "server_key_p256")
 }
 
 func tri(t model.TriState) string {
@@ -385,7 +385,31 @@ func csvRow(r model.Result) []string {
 	return append(row,
 		tri(r.PQ.ClassicalAccepted), tri(r.Flags.LargeClientHelloIntolerance), tri(r.Flags.MTLSRequired),
 		string(r.Status), string(r.Scope), string(r.Source), strings.Join(r.CNAMEChain, ";"), r.ScannedAt.Format(time.RFC3339),
-		resolver(r), coversName(r))
+		resolver(r), coversName(r), p256CA(r), serverKeyP256(r))
+}
+
+// p256CA is the p256_ca cell: the assessment's finding about ECDSA P-256
+// CA keys, as JSON Lines writes it; empty for an endpoint that wasn't
+// assessed.
+func p256CA(r model.Result) string {
+	f := r.Assessment.P256CA
+	if f == nil {
+		return ""
+	}
+	b, err := f.MarshalText()
+	if err != nil {
+		return f.String()
+	}
+	return string(b)
+}
+
+// serverKeyP256 is the server_key_p256 cell; empty for an endpoint that
+// wasn't assessed.
+func serverKeyP256(r model.Result) string {
+	if r.Assessment.ServerKeyP256 == nil {
+		return ""
+	}
+	return tri(*r.Assessment.ServerKeyP256)
 }
 
 // resolver is the resolver cell: who answered the name; empty for an

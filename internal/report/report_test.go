@@ -10,6 +10,7 @@ package report
 
 import (
 	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"flag"
 	"net/netip"
@@ -93,6 +94,7 @@ func observed(fqdn, ip string, port int, o seen) model.Result {
 	}
 	r.PQ.ClassicalAccepted = model.Yes
 	r.Flags = model.Flags{LargeClientHelloIntolerance: model.No, MTLSRequired: model.No, LegacyTLS: old}
+	r.Cert = &model.Cert{SHA256: "aa"} // the keys are read from it
 	r.CertKeys = o.keys
 	r.Assessment = assess.Assess(r)
 	return r
@@ -281,6 +283,35 @@ func TestCSVKeepsV010ColumnPositions(t *testing.T) {
 		} else if !slices.Equal(header[:len(plain)], plain) {
 			t.Errorf("the --openssl header %q doesn't begin with the default one %q", header, plain)
 		}
+	}
+}
+
+// The CSV's p256_ca and server_key_p256 columns are the assessment's
+// fields: empty for an endpoint that wasn't assessed.
+func TestCSVHasTheP256Findings(t *testing.T) {
+	var buf bytes.Buffer
+	writeAll(t, NewCSV(&buf, CSVOptions{Order: OrderBest}), csvResults(), time.Second)
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(buf.String(), "\xef\xbb\xbf"))).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	col := map[string]int{}
+	for i, name := range rows[0] {
+		col[name] = i
+	}
+	want := map[string][2]string{ // by tier: p256_ca, server_key_p256
+		"GOOD":         {"root_inferred", "no"},
+		"UPGRADE":      {"none", "no"},
+		"NOT_ASSESSED": {"", ""},
+	}
+	for _, row := range rows[1:] {
+		got := [2]string{row[col["p256_ca"]], row[col["server_key_p256"]]}
+		if got != want[row[col["tier"]]] {
+			t.Errorf("%s: p256_ca, server_key_p256 = %q, want %q", row[col["tier"]], got, want[row[col["tier"]]])
+		}
+	}
+	if len(rows[0]) < 2 || !slices.Equal(rows[0][len(rows[0])-2:], []string{"p256_ca", "server_key_p256"}) {
+		t.Errorf("header %q doesn't end with p256_ca, server_key_p256", rows[0])
 	}
 }
 
