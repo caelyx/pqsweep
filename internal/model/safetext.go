@@ -15,8 +15,10 @@ import (
 // Characters that can drive or disguise a display are replaced by a
 // visible escape, so the evidence stays readable: control characters
 // (C0, DEL and C1), format characters (bidirectional controls, zero-width
-// characters, the soft hyphen, the byte-order mark) and the line and
-// paragraph separators. ASCII ones are written \x1b, others \u{202E}, and
+// characters, the soft hyphen, the byte-order mark), the line and
+// paragraph separators, and the fillers that print as nothing (the Hangul
+// fillers, the braille blank, the combining grapheme joiner and Khmer's
+// inherent vowels), which can pass one name off as another. ASCII ones are written \x1b, others \u{202E}, and
 // a byte that isn't valid UTF-8 as \xff. The result is valid UTF-8 and
 // sanitising it again changes nothing. Printable text is returned as is.
 func SafeText(s string) string {
@@ -49,7 +51,23 @@ func SafeText(s string) string {
 }
 
 func unsafeRune(r rune) bool {
-	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || invisibleFiller(r)
+}
+
+// invisibleFiller reports whether r is one of the characters that aren't
+// controls or format characters but print as nothing, or as a blank no
+// wider than a space.
+func invisibleFiller(r rune) bool {
+	switch r {
+	case 0x034F, // combining grapheme joiner
+		0x115F, 0x1160, // Hangul choseong and jungseong fillers
+		0x17B4, 0x17B5, // Khmer inherent vowels
+		0x2800, // braille pattern blank
+		0x3164, // Hangul filler
+		0xFFA0: // halfwidth Hangul filler
+		return true
+	}
+	return false
 }
 
 // Sanitised returns r with SafeText applied to every field a peer, DNS or
