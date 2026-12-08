@@ -70,6 +70,9 @@ type TableOptions struct {
 	// QuickNote, if set, qualifies the summary line (e.g. what --quick
 	// didn't check).
 	QuickNote string
+	// OpenSSL, with --openssl, is the openssl version that cross-checked
+	// the served chains: the summary then says how the cross-checks went.
+	OpenSSL string
 	// Width is the terminal's width in columns when the table goes to a
 	// terminal: reasons are cut to fit and the lines under the table wrap
 	// between words. Zero (output that isn't a terminal, or a width that
@@ -236,6 +239,9 @@ func (t *tableWriter) Flush(fin Finish) error {
 	if s := assess.P256CASummary(p256CA); s != "" {
 		note(s, "")
 	}
+	if t.o.OpenSSL != "" {
+		note(assess.CrossCheckSummary(t.o.OpenSSL, t.rs), "")
+	}
 	note(assess.Caveat, "") // what no verdict covers; the wording is the assessment's
 	_, err := io.WriteString(t.w, b.String())
 	return err
@@ -293,11 +299,41 @@ func plural(n int, noun string) string {
 type csvWriter struct {
 	buffered
 	w io.Writer
-	o Order
+	o CSVOptions
+}
+
+// CSVOptions configures the CSV.
+type CSVOptions struct {
+	Order Order
+	// OpenSSL adds the --openssl cross-check's two columns at the end.
+	// Without it the columns are exactly those of earlier versions.
+	OpenSSL bool
 }
 
 // NewCSV writes the CSV at Flush.
-func NewCSV(w io.Writer, o Order) Writer { return &csvWriter{w: w, o: o} }
+func NewCSV(w io.Writer, o CSVOptions) Writer { return &csvWriter{w: w, o: o} }
+
+// opensslColumns are the --openssl cross-check's columns.
+var opensslColumns = []string{"openssl_result", "openssl_detail"}
+
+// opensslDetail is the openssl_detail cell: the chain openssl was sent,
+// in order, each certificate's subject and key, then the issuer of the
+// last one; or, if the cross-check failed, why. Empty if it didn't run.
+func opensslDetail(oc *model.OpenSSLChain) string {
+	switch {
+	case oc == nil:
+		return ""
+	case oc.Result == model.OpenSSLFailed:
+		return deref(oc.Error)
+	case len(oc.Certs) == 0:
+		return ""
+	}
+	parts := make([]string, len(oc.Certs))
+	for i, c := range oc.Certs {
+		parts[i] = c.Subject + " (" + c.PublicKeyAlg + ")"
+	}
+	return strings.Join(parts, " > ") + "; top issuer: " + oc.Certs[len(oc.Certs)-1].Issuer
+}
 
 func csvHeader() []string {
 	h := []string{"tier_rank", "tier", "host", "port", "ip", "reason", "error", "sni", "classification", "default_group",
@@ -364,18 +400,29 @@ func csvVersion(v *string) string {
 }
 
 func (c *csvWriter) Flush(Finish) error {
-	sortResults(c.rs, c.o)
+	sortResults(c.rs, c.o.Order)
 	// A UTF-8 byte-order mark makes Excel read the file as UTF-8.
 	if _, err := io.WriteString(c.w, "\xef\xbb\xbf"); err != nil {
 		return err
 	}
 	cw := csv.NewWriter(c.w)
 	cw.UseCRLF = true // RFC 4180
-	if err := cw.Write(csvHeader()); err != nil {
+	header := csvHeader()
+	if c.o.OpenSSL {
+		header = append(header, opensslColumns...)
+	}
+	if err := cw.Write(header); err != nil {
 		return err
 	}
 	for _, r := range c.rs {
 		row := csvRow(r)
+		if c.o.OpenSSL {
+			var result string
+			if r.OpenSSLChain != nil {
+				result = string(r.OpenSSLChain.Result)
+			}
+			row = append(row, result, opensslDetail(r.OpenSSLChain))
+		}
 		for i := range row {
 			row[i] = csvSafe(row[i])
 		}

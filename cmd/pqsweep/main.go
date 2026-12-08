@@ -676,7 +676,7 @@ func openOutputs(stdout io.Writer, format report.Format, topts report.TableOptio
 	case report.FormatTable:
 		add(report.NewTable(stdout, topts), "standard output")
 	case report.FormatCSV:
-		add(report.NewCSV(stdout, topts.Order), "standard output")
+		add(report.NewCSV(stdout, report.CSVOptions{Order: topts.Order}), "standard output")
 	default:
 		add(report.NewJSONL(stdout), "standard output")
 	}
@@ -703,7 +703,7 @@ func openOutputs(stdout io.Writer, format report.Format, topts report.TableOptio
 		if err != nil {
 			return nil, err
 		}
-		add(report.NewCSV(fh, topts.Order), "--csv "+csvPath)
+		add(report.NewCSV(fh, report.CSVOptions{Order: topts.Order}), "--csv "+csvPath)
 	}
 	return o, nil
 }
