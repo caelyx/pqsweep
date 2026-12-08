@@ -73,7 +73,7 @@
     "classification": "PQ_PREFERRED",
     "tier": "GOOD",
     "tier_rank": 1,
-    "reason": "PQ preferred (X25519MLKEM768); classical also accepted · issuing CA key is ECDSA P-256: Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate · server key is ECDSA P-256 (not distrusted; migration advised) · openssl cross-check disagrees: in the chain openssl was sent, no CA's key is ECDSA P-256",
+    "reason": "PQ preferred (X25519MLKEM768); classical also accepted · issuing CA key is ECDSA P-256: Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate from a CA without a P-256 key · server key is ECDSA P-256 (not distrusted; migration advised) · openssl cross-check disagrees: in the chain openssl was sent, no CA's key is ECDSA P-256",
     "p256_ca": "issuing",
     "server_key_p256": "yes"
   },
