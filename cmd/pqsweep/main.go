@@ -46,20 +46,30 @@ const (
 	exitFailOn          = 2
 	exitAborted         = 3
 	exitNothingAssessed = 4
-	// A second Ctrl-C isn't handled: the signal kills pqsweep, which a
-	// shell reports as status 130. Documented in --help and the README.
+	// A second signal stops pqsweep at once with 128 plus the signal's
+	// number (stopNow): 130 for a second Ctrl-C. Documented in --help and
+	// the README.
 )
+
+// stopSignals stop a run. A hangup (the terminal or SSH session went away)
+// and SIGQUIT stop it as Ctrl-C and SIGTERM do, so the external tools are
+// stopped and cleaned up after rather than left running.
+var stopSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
 
 func main() {
 	// A closed stdout ('| head') becomes a write error, so the run stops
 	// cleanly and the file outputs are still written.
 	signal.Ignore(syscall.SIGPIPE)
-	// A hangup (the terminal or SSH session went away) and SIGQUIT stop the
-	// run as Ctrl-C and SIGTERM do, so the external tools are stopped and
-	// cleaned up after rather than left running.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
-	defer stop()
-	context.AfterFunc(ctx, stop) // after the first signal, a second one stops pqsweep at once
+	// The first signal cancels the run; a second, of any of these kinds,
+	// stops pqsweep at once.
+	ctx, cancel := context.WithCancel(context.Background())
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, stopSignals...)
+	go func() {
+		<-signals
+		cancel()
+		stopNow((<-signals).(syscall.Signal))
+	}()
 	tty := terminals{
 		stdout: term.IsTerminal(int(os.Stdout.Fd())),
 		stderr: term.IsTerminal(int(os.Stderr.Fd())),
@@ -79,6 +89,21 @@ func main() {
 		},
 	}
 	os.Exit(run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv, tty))
+}
+
+// stopNow ends pqsweep at once, after a second signal, with the status a
+// shell gives a process that signal killed: 128 plus its number. Where it
+// can, the signal itself kills pqsweep, so a shell script that runs it
+// stops too. SIGQUIT can't: left to Go, it would print every goroutine's
+// stack and exit 2, the --fail-on status. pqsweep exits with the status
+// instead.
+func stopNow(sig syscall.Signal) {
+	if sig != syscall.SIGQUIT {
+		signal.Reset(sig)
+		syscall.Kill(syscall.Getpid(), sig)
+		time.Sleep(500 * time.Millisecond) // the signal is on its way; this is in case it was ignored
+	}
+	os.Exit(128 + int(sig))
 }
 
 type terminals struct {

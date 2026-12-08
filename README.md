@@ -447,7 +447,7 @@ pqsweep --openssl -f targets.txt | jq -r 'select(.openssl_chain.certs != null) |
 | 2 | A `--fail-on` condition was met |
 | 3 | Interrupted, an output failed, or a fatal error. Partial results are still written; but a run that stops before probing starts (while enumerating, say) leaves existing `--jsonl` and `--csv` files as they were. |
 | 4 | No endpoint could be assessed (all NOT_ASSESSED) |
-| 130 | Stopped at once by a second Ctrl-C (the shell's status for a process killed by SIGINT). The table and the CSV are not written; JSON Lines already written are kept. |
+| 130 | Stopped at once by a second Ctrl-C (the shell's status for a process killed by SIGINT). The table and the CSV are not written; JSON Lines already written are kept. A second SIGTERM, SIGHUP or SIGQUIT stops it at once in the same way, with 143, 129 or 131. |
 
 When more than one applies, 3 takes precedence over 2, and 2 over 4. So with `--fail-on intercepted`, a run in which every endpoint was intercepted exits 2, not 4.
 
