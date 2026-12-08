@@ -183,7 +183,7 @@ func (v *Verifier) unusable(a netip.Addr, suspect []Job, typed bool, o NameOptio
 
 // leave notes on intercepted jobs what the second resolver said.
 func (v *Verifier) leave(js []Job, vl discover.Lookup, suspect []Job, typed bool, o NameOptions) []Job {
-	note := v.verdict(vl, suspect, typed, o)
+	note, _ := v.verdict(vl, suspect, typed, o)
 	out := slices.Clone(js)
 	for i, j := range out {
 		if j.Base.Status == model.StatusIntercepted && j.Base.Interception != nil {
@@ -195,26 +195,34 @@ func (v *Verifier) leave(js []Job, vl discover.Lookup, suspect []Job, typed bool
 	return out
 }
 
-// verdict says why the second resolver's answer leaves a name intercepted.
-func (v *Verifier) verdict(vl discover.Lookup, suspect []Job, typed bool, o NameOptions) string {
+// verdict says why the second resolver's answer leaves a name
+// intercepted, and whether it was the same answer.
+func (v *Verifier) verdict(vl discover.Lookup, suspect []Job, typed bool, o NameOptions) (note string, same bool) {
 	switch {
 	case vl.Status == model.StatusDNSError && vl.Detail != "":
-		return v.server + " gave no answer (" + vl.Detail + ")"
+		return v.server + " gave no answer (" + vl.Detail + ")", false
 	case vl.Status != "" || len(vl.Addrs) == 0:
-		return v.server + " gave no answer"
+		return v.server + " gave no answer", false
 	}
 	var parts []string
-	same := true
+	same = true
 	for _, a := range vl.Addrs {
 		why := v.unusable(a, suspect, typed, o)
 		same = same && why == "the same answer"
 		parts = append(parts, a.String()+" ("+why+")")
 	}
 	if same {
-		return v.server + " gave the same answer"
+		return v.server + " gave the same answer", true
 	}
-	return v.server + " answered " + strings.Join(parts, ", ") + ", so it wasn't probed"
+	return v.server + " answered " + strings.Join(parts, ", ") + ", so it wasn't probed", false
 }
+
+// sameSharedCert is the note for a shared-certificate group whose name
+// the second resolver gave the same answer for. A filter's block page is
+// then the less likely explanation, unless the certificate is a known
+// block page's; it isn't ruled out, because a filter on the network path
+// can rewrite plain DNS to any resolver.
+const sameSharedCert = ", so a default or misconfigured certificate is likelier than a filter (a filter on the network path can rewrite plain DNS too)"
 
 // Leftover is the records of pending, the intercepted records Recheck was
 // given, whose name and port got no record in done: the run was cut short
@@ -313,10 +321,13 @@ func (v *Verifier) Recheck(ctx context.Context, rs []model.Result, o NameOptions
 			jobs = append(jobs, moved...)
 			continue
 		}
-		note := v.verdict(vl, suspect, n.typed(), o)
+		note, same := v.verdict(vl, suspect, n.typed(), o)
 		for _, r := range recs {
 			ic := *r.Interception
 			ic.VerifyDNS = note
+			if same && ic.Product == "" {
+				ic.VerifyDNS += sameSharedCert
+			}
 			now = append(now, intercept(r, ic))
 		}
 	}

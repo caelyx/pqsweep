@@ -114,12 +114,37 @@ func TestVerifyDNSSaysWhatItAnswered(t *testing.T) {
 	want := map[string]string{
 		"umbrella.example.org": verifyServer + " answered 146.112.61.106 (a Cisco Umbrella block-page address), so it wasn't probed",
 		"v6.example.org":       verifyServer + " answered 2001:db8::6 (only another address family), so it wasn't probed",
-		"same.example.org":     verifyServer + " gave the same answer",
+		"same.example.org":     verifyServer + " gave the same answer, so a default or misconfigured certificate is likelier than a filter (a filter on the network path can rewrite plain DNS too)",
 		"mixed.example.org":    verifyServer + " answered 203.0.113.66 (the same answer), 146.112.61.106 (a Cisco Umbrella block-page address), so it wasn't probed",
 	}
 	for _, r := range now {
 		if got := r.Interception.VerifyDNS; got != want[*r.FQDN] {
 			t.Errorf("%s: %q\n want %q", *r.FQDN, got, want[*r.FQDN])
+		}
+	}
+}
+
+// A second resolver giving the same answer for a shared-certificate group
+// makes a default or misconfigured certificate the likelier explanation,
+// and the reason says so, without claiming proof. When the certificate is
+// a known block page's, it doesn't.
+func TestVerifyDNSSameAnswerForASharedCertificate(t *testing.T) {
+	v, _, _ := newTestVerifier(fakeResolver{"a.example.org": lookup("203.0.113.66"), "b.example.org": lookup("203.0.113.66")})
+	a := servedResult(served{"a.example.org", "203.0.113.66", "ingress default", "p", model.No})
+	b := servedResult(served{"b.example.org", "203.0.113.66", "Fortiguard SDNS Blocked Page", "f", model.No})
+	in := []model.Result{
+		intercept(a, model.Interception{Kind: model.InterceptSharedCert, Names: 12}),
+		intercept(b, model.Interception{Kind: model.InterceptSharedCert, Names: 12, Product: "FortiGuard DNS filter"}),
+	}
+	now, _ := v.Recheck(context.Background(), in, NameOptions{})
+	for _, r := range now {
+		reason := r.Assessment.Reason
+		if r.Status != model.StatusIntercepted || strings.Contains(reason, "probably a filter's") {
+			t.Errorf("%s: %s %q", *r.FQDN, r.Status, reason)
+		}
+		likelier := strings.Contains(reason, "gave the same answer, so a default or misconfigured certificate is likelier than a filter (a filter on the network path can rewrite plain DNS too)")
+		if want := *r.FQDN == "a.example.org"; likelier != want || !strings.HasSuffix(reason, "gave the same answer") && !likelier {
+			t.Errorf("%s: %q", *r.FQDN, reason)
 		}
 	}
 }
@@ -191,7 +216,8 @@ func TestVerifyDNSAfterProbing(t *testing.T) {
 		byName[*r.FQDN] = append(byName[*r.FQDN], r)
 	}
 	if s := byName["same.example.org"]; len(s) != 1 || s[0].Status != model.StatusIntercepted || s[0].Assessment.Tier != model.TierNotAssessed ||
-		!strings.HasSuffix(s[0].Assessment.Reason, "--verify-dns: "+verifyServer+" gave the same answer") {
+		!strings.HasSuffix(s[0].Assessment.Reason, "--verify-dns: "+verifyServer+" gave the same answer, so a default or misconfigured certificate is likelier than a filter (a filter on the network path can rewrite plain DNS too)") ||
+		strings.Contains(s[0].Assessment.Reason, "probably a filter's") {
 		t.Errorf("same: %+v", s)
 	}
 	if o := byName["ok.example.org"]; len(o) != 1 || o[0].Status != model.StatusOK {

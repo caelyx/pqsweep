@@ -187,7 +187,9 @@ func interceptionDetail(r model.Result) string {
 	var s string
 	switch ic.Kind {
 	case model.InterceptSharedCert:
-		s = fmt.Sprintf("%d names at this address got one certificate%s that covers none of them; the DNS answer is probably a filter's, not the name's", ic.Names, cert)
+		// Either explanation is common; which one it is isn't known, so
+		// the verdict isn't given, and the way to keep it is named.
+		s = fmt.Sprintf("%d names at this address got one certificate%s that covers none of them: either a DNS filter's block page answered for them, or a shared front end (a load balancer, ingress or hosting platform) served a default or misconfigured certificate, so the verdict may not be the name's; if the address is yours, list it in --scope to keep the verdicts", ic.Names, cert)
 		if ic.Product != "" {
 			s += " · the certificate is the " + ic.Product + "'s block-page certificate"
 		}

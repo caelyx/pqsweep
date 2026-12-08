@@ -10,14 +10,16 @@ import (
 )
 
 // SuspectGroupMin is the fewest distinct names at one address and port,
-// all served one certificate that covers none of them, that marks their
-// DNS answers as probably a filter's. In the sweep that prompted this
-// check, a resolver applying FortiGuard DNS filtering pointed 111 names at
-// its block page; among the legitimate endpoints, the largest such group
-// was 3 names (one CloudFront address, a certificate for another name),
-// and most were 1 or 2. 10 leaves a wide margin on both sides. Shared CDN
-// addresses with dozens of names are never affected: their certificates
-// cover each name.
+// all served one certificate that covers none of them, that leaves their
+// verdicts in doubt: the DNS answer may be a filter's block page. In the
+// sweep that prompted this check, a resolver applying FortiGuard DNS
+// filtering pointed 111 names at its block page; among the legitimate
+// endpoints, the largest such group was 3 names (one CloudFront address, a
+// certificate for another name), and most were 1 or 2. 10 leaves a wide
+// margin on both sides. Shared CDN addresses whose certificates cover each
+// name are never affected; a load balancer, ingress or platform serving
+// its default certificate for 10 or more names is, and the reason says
+// that it may be that. Listing the address in --scope keeps the verdicts.
 const SuspectGroupMin = 10
 
 // Grouper sits between pipeline.Run and the outputs. It holds back the
