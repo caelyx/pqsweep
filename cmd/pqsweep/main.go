@@ -760,6 +760,7 @@ type outputs struct {
 	writers []report.Writer
 	names   []string // for messages: "standard output", "--csv results.csv"
 	failed  []bool
+	toFile  []bool // the writer is for --jsonl or --csv
 	files   []*os.File
 	begun   bool
 	err     error
@@ -771,6 +772,7 @@ func openOutputs(stdout io.Writer, format report.Format, topts report.TableOptio
 		o.writers = append(o.writers, w)
 		o.names = append(o.names, name)
 		o.failed = append(o.failed, false)
+		o.toFile = append(o.toFile, name != "standard output")
 	}
 	switch format {
 	case report.FormatTable:
@@ -831,9 +833,8 @@ func (o *outputs) write(r model.Result) error {
 }
 
 // begin empties the output files, ready for this run's results: called
-// once the plan is accepted, and by finish for a run that ends before
-// that. Only regular files are emptied; a device or pipe has nothing to
-// empty.
+// once the plan is accepted. Only regular files are emptied; a device or
+// pipe has nothing to empty.
 func (o *outputs) begin() {
 	if o.begun {
 		return
@@ -849,11 +850,14 @@ func (o *outputs) begin() {
 	}
 }
 
-// finish flushes every working writer and closes the files.
+// finish flushes every working writer and closes the files. A run that
+// ends before its plan is accepted (enumeration failed or was interrupted)
+// has written nothing, and must not empty the results of an earlier one:
+// only standard output gets its summary, and the files are closed as they
+// were.
 func (o *outputs) finish(fin report.Finish) {
-	o.begin()
 	for i, w := range o.writers {
-		if !o.failed[i] {
+		if !o.failed[i] && (o.begun || !o.toFile[i]) {
 			if err := w.Flush(fin); err != nil {
 				o.fail(i, err)
 			}

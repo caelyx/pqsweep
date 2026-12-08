@@ -445,7 +445,7 @@ pqsweep --openssl -f targets.txt | jq -r 'select(.openssl_chain.certs != null) |
 | 0 | The scan completed |
 | 1 | Usage or configuration error, including a missing subfinder, dnsx, naabu or (with `--openssl`) openssl |
 | 2 | A `--fail-on` condition was met |
-| 3 | Interrupted, an output failed, or a fatal error. Partial results are still written. Takes precedence over 2. |
+| 3 | Interrupted, an output failed, or a fatal error. Partial results are still written; but a run that stops before probing starts (while enumerating, say) leaves existing `--jsonl` and `--csv` files as they were. Takes precedence over 2. |
 | 4 | No endpoint could be assessed (all NOT_ASSESSED) |
 | 130 | Stopped at once by a second Ctrl-C (the shell's status for a process killed by SIGINT). The table and the CSV are not written; JSON Lines already written are kept. |
 

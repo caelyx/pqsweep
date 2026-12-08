@@ -71,13 +71,15 @@ func TestInterruptSaysWhatIsHappening(t *testing.T) {
 }
 
 func TestFatalErrorsStillFlushOutputs(t *testing.T) {
-	// A failing (fake) subfinder aborts with exit 3, after flushing.
+	// A failing (fake) subfinder aborts with exit 3, after flushing
+	// standard output. Nothing was planned, so the CSV file is left as it
+	// was (see TestRunEndedBeforeThePlanKeepsExistingOutputFiles).
 	toolOnPath(t, "subfinder", "echo boom >&2; exit 2\n")
 	csvPath := filepath.Join(t.TempDir(), "out.csv")
 	scopeFile := writeFile(t, "scope.txt", "127.0.0.0/8\n", 0o600)
 	o := invoke(t, invocation{args: []string{"--scope", scopeFile, "--csv", csvPath, "--format", "table", "domain:example.test"}})
 	b, _ := os.ReadFile(csvPath)
-	if o.code != 3 || !strings.Contains(string(b), "tier_rank,tier") || !strings.Contains(o.stdout, "Summary") {
+	if o.code != 3 || len(b) != 0 || !strings.Contains(o.stdout, "Summary") {
 		t.Errorf("exit %d; csv %q; stdout %q", o.code, b, o.stdout)
 	}
 	// Nobody interrupted it: the summary says what did happen.
