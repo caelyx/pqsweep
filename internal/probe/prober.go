@@ -184,6 +184,10 @@ type session struct {
 	unsure        map[string]string // why each inconclusive probe was (label → cause)
 	p1bAccepted   bool              // the classical fallback (P1b) was accepted
 	p1Cause       string            // how the browser-like handshake failed, when it failed twice
+	// zcryptoAbandoned: a zcrypto handshake with this endpoint was
+	// abandoned. Another would most likely cost as much CPU, so no further
+	// zcrypto attempts are made.
+	zcryptoAbandoned bool
 }
 
 // run is the probe sequence:
@@ -512,9 +516,16 @@ func (s *session) resolveTLS13() {
 // try makes one attempt on a new connection. A non-nil error means the
 // TCP connection couldn't be opened, or ctx ended while waiting for a host
 // slot or the rate limiter.
+//
+// An attempt that isn't made (see declined) returns a failSkipped outcome
+// and opens no connection.
 func (s *session) try(e Engine, a attempt) (outcome, error) {
 	if err := s.ctx.Err(); err != nil {
 		return outcome{}, err
+	}
+	eng := s.p.engines(e)
+	if why := s.declined(e, eng); why != nil {
+		return outcome{fail: failSkipped, err: why}, nil
 	}
 	o := s.p.o
 	// Take the per-host slot first, so a rate token isn't spent while
@@ -546,9 +557,25 @@ func (s *session) try(e Engine, a attempt) (outcome, error) {
 	hctx, cancel := context.WithTimeout(s.ctx, limit)
 	defer cancel()
 
-	out := s.p.engines(e).handshake(hctx, conn, a)
+	out := eng.handshake(hctx, conn, a)
 	s.record(out)
 	return out, nil
+}
+
+// declined returns why an attempt with engine e isn't made, or nil: a
+// zcrypto handshake with this endpoint was already abandoned, or the
+// engine itself declines.
+func (s *session) declined(e Engine, eng engine) error {
+	s.mu.Lock()
+	abandoned := s.zcryptoAbandoned
+	s.mu.Unlock()
+	if e == EngineZcrypto && abandoned {
+		return errors.New(causeAfterAbandon)
+	}
+	if d, ok := eng.(decliner); ok {
+		return d.decline()
+	}
+	return nil
 }
 
 // countAttempt counts a connection and returns the mTLS read window to use
@@ -580,8 +607,11 @@ func (s *session) observeLocked(o outcome) {
 		if o.fail == failAlert {
 			s.lastAlert = s.lastErr
 		}
-		if o.fail != failTimeout {
+		if o.fail != failTimeout && o.fail != failAbandoned {
 			s.onlyTimeouts = false
+		}
+		if o.fail == failAbandoned {
+			s.zcryptoAbandoned = true
 		}
 	}
 	if o.accepted() && s.r.Cert == nil && len(o.certs) > 0 {
@@ -631,14 +661,17 @@ func (s *session) tls13Result(label string, o outcome, err error, e Engine) mode
 
 // Why a follow-up probe was inconclusive, as recorded in the result's error.
 const (
-	causeClosed    = "connection closed or reset without a TLS alert"
-	causeTimeout   = "timed out"
-	causeNoConnect = "couldn't connect"
-	causeOther     = "handshake error"
+	causeClosed       = "connection closed or reset without a TLS alert"
+	causeTimeout      = "timed out"
+	causeAbandoned    = "zcrypto handshake overran the timeout and was abandoned"
+	causeAfterAbandon = "not attempted, as an earlier zcrypto handshake with this endpoint was abandoned"
+	causeZcryptoBusy  = "not attempted, as too many abandoned zcrypto handshakes are still running"
+	causeNoConnect    = "couldn't connect"
+	causeOther        = "handshake error"
 )
 
 // causeOrder is the order causes are listed in.
-var causeOrder = []string{causeClosed, causeTimeout, causeNoConnect, causeOther}
+var causeOrder = []string{causeClosed, causeTimeout, causeAbandoned, causeAfterAbandon, causeZcryptoBusy, causeNoConnect, causeOther}
 
 // Names for P1 and the C probe among the inconclusive probes.
 const (
@@ -664,6 +697,10 @@ func interpret(o outcome, err error) (result model.TriState, cause string) {
 		return model.Inconclusive, causeClosed
 	case o.fail == failTimeout:
 		return model.Inconclusive, causeTimeout
+	case o.fail == failAbandoned:
+		return model.Inconclusive, causeAbandoned
+	case o.fail == failSkipped && o.err != nil:
+		return model.Inconclusive, o.err.Error()
 	}
 	return model.Inconclusive, causeOther
 }
@@ -804,6 +841,11 @@ func (s *session) finishFailed() {
 	}
 	if err != nil {
 		msg := err.Error()
+		if s.zcryptoAbandoned && msg != causeAbandoned {
+			// Not the error recorded, but it says why the endpoint cost
+			// so much CPU, and that a probe was left undecided.
+			msg += "; " + causeAbandoned
+		}
 		s.r.Error = &msg
 	}
 }
