@@ -269,13 +269,20 @@ func (v *Verifier) Recheck(ctx context.Context, rs []model.Result, o NameOptions
 	for _, host := range order {
 		recs := byName[host]
 		first := recs[0]
-		n := &name{host: host, inputs: first.Inputs, asserted: first.Source == model.SourceInput, source: first.Source, hasPort: map[uint16]bool{}}
+		n := newName(host)
+		n.inputs = first.Inputs
 		var configured []string
 		var suspect []Job
 		for _, r := range recs {
-			if p := uint16(r.Port); !n.hasPort[p] {
+			p := uint16(r.Port)
+			if !n.hasPort[p] {
 				n.hasPort[p] = true
 				n.ports = append(n.ports, p)
+			}
+			if r.Source == model.SourceInput {
+				n.typedOn[p] = true
+			} else {
+				n.source = r.Source
 			}
 			if !slices.Contains(configured, r.IP) {
 				configured = append(configured, r.IP)
