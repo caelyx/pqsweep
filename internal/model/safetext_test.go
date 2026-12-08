@@ -22,6 +22,9 @@ func TestSafeText(t *testing.T) {
 		{"zero-width characters", "a\u200b\u200c\u200d\u2060\ufeffb", `a\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}b`},
 		{"line and paragraph separators", "a\u2028b\u2029c", `a\u{2028}b\u{2029}c`},
 		{"soft hyphen", "a\u00adb", `a\u{AD}b`},
+		{"fillers that print as nothing", "pay\u3164pal\u115f\u1160\uffa0\u2800\u034f\u17b4\u17b5.example",
+			`pay\u{3164}pal\u{115F}\u{1160}\u{FFA0}\u{2800}\u{34F}\u{17B4}\u{17B5}.example`},
+		{"Hangul and braille that print are kept", "한글 \u1100\u1161 \u2801", "한글 \u1100\u1161 \u2801"},
 		{"invalid UTF-8", "a\xff\xc3b", `a\xff\xc3b`},
 		{"an orphan continuation byte", "\xa9 caf\xc3\xa9", `\xa9 café`},
 		{"a formula stays a formula (CSV hardening is the writer's)", "=cmd|' /C calc'!A0", "=cmd|' /C calc'!A0"},
@@ -39,13 +42,14 @@ func TestSafeText(t *testing.T) {
 	}
 }
 
-// Sanitised leaves nothing unsafe in the fields a peer, DNS or an external
-// tool can fill, and doesn't touch the caller's record.
+// Sanitised leaves nothing unsafe in the fields a peer, DNS, an external
+// tool or the operator's targets can fill, and doesn't touch the caller's
+// record.
 func TestResultSanitised(t *testing.T) {
 	bad := "x\x1b[2J\u202e\u009b\x7f\xff"
 	strp := func(s string) *string { return &s }
 	r := Result{
-		Inputs:     []string{"as typed"},
+		Inputs:     []string{"as typed", bad},
 		FQDN:       strp("www.example.com"),
 		Error:      strp(bad),
 		CNAMEChain: []string{bad},
@@ -58,7 +62,8 @@ func TestResultSanitised(t *testing.T) {
 	s := r.Sanitised()
 	oc := s.OpenSSLChain
 	for name, got := range map[string]string{
-		"error": *s.Error, "cname_chain": s.CNAMEChain[0], "cert.subject_cn": s.Cert.SubjectCN,
+		"inputs": s.Inputs[1],
+		"error":  *s.Error, "cname_chain": s.CNAMEChain[0], "cert.subject_cn": s.Cert.SubjectCN,
 		"cert.sans":                          strings.Join(s.Cert.SANs, ","),
 		"cert.issuer_cn":                     s.Cert.IssuerCN,
 		"openssl_chain.error":                *oc.Error,
@@ -73,11 +78,14 @@ func TestResultSanitised(t *testing.T) {
 			t.Errorf("%s = %q; want the unsafe characters as visible escapes", name, got)
 		}
 	}
-	if *r.Error != bad || r.Cert.SubjectCN != bad || r.Cert.SANs[1] != bad || r.CNAMEChain[0] != bad ||
+	if s.Inputs[0] != "as typed" {
+		t.Errorf("inputs[0] = %q; want a clean input as typed", s.Inputs[0])
+	}
+	if r.Inputs[1] != bad || *r.Error != bad || r.Cert.SubjectCN != bad || r.Cert.SANs[1] != bad || r.CNAMEChain[0] != bad ||
 		*r.OpenSSLChain.Error != bad || r.OpenSSLChain.Certs[0].Subject != bad {
 		t.Error("Sanitised changed the original record")
 	}
-	if clean := (Result{}).Sanitised(); clean.Error != nil || clean.Cert != nil || clean.CNAMEChain != nil || clean.OpenSSLChain != nil {
+	if clean := (Result{}).Sanitised(); clean.Inputs != nil || clean.Error != nil || clean.Cert != nil || clean.CNAMEChain != nil || clean.OpenSSLChain != nil {
 		t.Errorf("an empty record gained values: %+v", clean)
 	}
 }

@@ -186,10 +186,11 @@ tier_rank, tier, host, port, ip, reason, error, sni, classification, default_gro
 max_version, legacy_tls, tls13, tls12, tls11, tls10,
 X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM512, MLKEM768, MLKEM1024,
 classical_accepted, large_clienthello_intolerance, mtls_required,
-status, scope, source, cname_chain, resolver, covers_name, scanned_at
+status, scope, source, cname_chain, scanned_at,
+resolver, covers_name, p256_ca, server_key_p256
 ```
 
-With `--openssl`, and only with `--openssl`, two more columns follow `scanned_at`: `openssl_result` and `openssl_detail`. Without it, the columns are exactly those above.
+Each column keeps the position it had in the release that added it, so a reader that uses positions keeps working: v0.1.0's columns end at `scanned_at`, and the ones added since follow it. With `--openssl`, and only with `--openssl`, two more columns follow the last of them: `openssl_result` and `openssl_detail`. Without it, the columns are exactly those above.
 
 Yes/no columns hold `yes`, `no`, `not_tested` or `inconclusive`. Fields `--quick` skipped are `not_tested`.
 
@@ -216,17 +217,19 @@ What the columns mean (the JSON Lines fields of the same names mean the same):
 | `scope` | `in` (inside `--scope` or an address target), `asserted` (a name you typed), `out`, or `unknown` (a found name that didn't resolve) |
 | `source` | Where the endpoint came from: `input` (you), `subfinder` or `dnsx` (enumeration) |
 | `cname_chain` | The canonical name the host name resolved through, if any |
+| `scanned_at` | When the endpoint was probed |
 | `resolver` | The resolver whose answer was probed: `system`, an address from `--resolvers`, or `verify-dns` and its address; empty for address targets (see `dns.resolver`) |
 | `covers_name` | Whether the certificate covers the name sent as SNI: `yes` or `no`; empty without SNI or without a certificate (see `cert.covers_name`) |
-| `scanned_at` | When the endpoint was probed |
+| `p256_ca` | The strongest ECDSA P-256 CA-key finding in the served chain: `none`, `root_inferred`, `higher`, `issuing_inferred` or `issuing` (see `assessment.p256_ca`); empty when the endpoint wasn't assessed |
+| `server_key_p256` | Whether the server certificate's own key is ECDSA P-256: `yes`, `no`, or `not_tested` if no certificate was recorded (see `assessment.server_key_p256`); empty when the endpoint wasn't assessed |
 | `openssl_result` | Only with `--openssl`: the cross-check's outcome, `agrees`, `disagrees`, `different_cert` or `failed` (see `openssl_chain.result`); empty if it didn't run because the endpoint's probes didn't complete |
 | `openssl_detail` | Only with `--openssl`: the chain openssl was sent, in order, as each certificate's subject and key, then the issuer of the last one; or why the cross-check failed |
 
 ### JSON Lines
 
 One complete record per endpoint, streamed as results arrive. A record that could turn out to be in a suspect shared-certificate group is held back until its address's group is decided, so no record is ever written with a verdict and then changed (see [How it works](#how-it-works)).
-- `"schema": "pqsweep/2"` identifies the format. `pqsweep/2` added `openssl_chain`, `dns`, `cert.issuer_cn`, `cert.sha256` and `cert.covers_name`, and the status `intercepted`; nothing else changed from `pqsweep/1`.
-- `assessment.tier` is the verdict, and `assessment.reason` the text the table shows after it, notes included. The ECDSA P-256 findings are notes in `assessment.reason`, not fields of their own; the server key's algorithm is also in `cert.public_key_alg`.
+- `"schema": "pqsweep/2"` identifies the format. `pqsweep/2` added `openssl_chain`, `dns`, `cert.issuer_cn`, `cert.sha256`, `cert.covers_name`, `assessment.p256_ca` and `assessment.server_key_p256`, and the status `intercepted`; nothing else changed from `pqsweep/1`.
+- `assessment.tier` is the verdict, and `assessment.reason` the text the table shows after it, notes included. The ECDSA P-256 findings are notes in `assessment.reason`, and fields of their own: `assessment.p256_ca` and `assessment.server_key_p256`. Both are `null` exactly when the endpoint wasn't assessed, which gets no notes; `assessment.p256_ca` is other than `none` for exactly the endpoints the table counts and `--fail-on p256-ca` is met by.
 - An `intercepted` record keeps what the probes saw at the address it was sent to, TLS versions and groups included: they describe the block page, not the name. Filter on `assessment.tier` or `status` before counting group support.
 - Every yes/no field is `yes`, `no`, `not_tested` or `inconclusive`, never a bare boolean, so "didn't test" can't be misread as "no".
 - A probe that timed out, or whose connection was closed with no TLS alert, is `inconclusive`, never `no`: something on the path may have closed it. `error` then names those probes and the cause, even when `status` is `ok`.
@@ -262,7 +265,7 @@ The fields, in the order they are written. Every record has every key; a value t
 | `flags.large_clienthello_intolerance` | Whether the path drops the larger handshake that PQ key exchange needs |
 | `flags.mtls_required` | Whether the server requires a client certificate |
 | `flags.legacy_tls` | Whether TLS 1.0 or 1.1 is accepted |
-| `cert` | The server's own certificate, recorded but not validated; `null` if none was seen. Its chain is checked only for ECDSA P-256 keys, and the findings are notes in `assessment.reason` |
+| `cert` | The server's own certificate, recorded but not validated; `null` if none was seen. Its chain is checked only for ECDSA P-256 keys: see `assessment.p256_ca` and `assessment.server_key_p256` |
 | `cert.subject_cn` | Its subject common name |
 | `cert.sans` | Its subject alternative names. At most 100 are listed; a last entry then says how many more there were |
 | `cert.not_after` | When it expires |
@@ -276,6 +279,8 @@ The fields, in the order they are written. Every record has every key; a value t
 | `assessment.tier` | The verdict: `GOOD`, `RECONFIGURE`, `UPGRADE` or `NOT_ASSESSED` |
 | `assessment.tier_rank` | The verdict as a number, for sorting: 1, 2, 3 or 9 |
 | `assessment.reason` | Why it has that verdict, ending with the next action for RECONFIGURE and UPGRADE, then any notes, such as an ECDSA P-256 key in the certificate chain |
+| `assessment.p256_ca` | The strongest ECDSA P-256 CA-key finding in the chain `pqsweep` was served, the one its note gives: `none`, `root_inferred`, `higher`, `issuing_inferred` or `issuing` (see [What a result tells you](#what-a-result-does-and-doesnt-tell-you)). `null` when the endpoint wasn't assessed |
+| `assessment.server_key_p256` | Whether the server certificate's own key is ECDSA P-256: `yes` or `no`; `not_tested` if no certificate was recorded. `null` when the endpoint wasn't assessed |
 | `openssl_chain` | The `--openssl` cross-check of the served chain. `null` without `--openssl`, and for endpoints whose probes didn't complete (`status` other than `ok`) |
 | `openssl_chain.result` | `agrees` (the same server certificate, and the same ECDSA P-256 findings), `disagrees` (the same server certificate, but different CA certificates, so the findings differ), `different_cert` (openssl was sent another server certificate, or `pqsweep` recorded none, so there is nothing to compare) or `failed` |
 | `openssl_chain.error` | Why it failed; `null` otherwise. For example a timeout, openssl's exit status and the end of its error output, output with no certificates, or a server name that isn't a valid DNS name, which is never passed to openssl |
@@ -296,7 +301,7 @@ The fields, in the order they are written. Every record has every key; a value t
 | `tool.version` | Its version |
 | `tool.go` | The Go version it was built with |
 
-`error`, `fqdn`, `sni`, `cname_chain`, `cert.subject_cn`, `cert.issuer_cn`, `cert.sans` and the text in `openssl_chain` can carry text from a server, from DNS or from an external tool. Control characters, invisible and bidirectional Unicode characters and invalid UTF-8 in them are written as visible escapes such as `\x1b` and `\u{202E}`, never raw, in every output.
+`error`, `fqdn`, `sni`, `cname_chain`, `cert.subject_cn`, `cert.issuer_cn`, `cert.sans` and the text in `openssl_chain` can carry text from a server, from DNS or from an external tool, and `inputs` text from a targets file. Control characters, invisible and bidirectional Unicode characters and invalid UTF-8 in them are written as visible escapes such as `\x1b` and `\u{202E}`, never raw, in every output.
 
 <details>
 <summary>Example record (from the loopback demo, run with <code>-delay 0</code>, on a development build)</summary>
@@ -346,7 +351,9 @@ The fields, in the order they are written. Every record has every key; a value t
     "classification": "PQ_PREFERRED",
     "tier": "GOOD",
     "tier_rank": 1,
-    "reason": "PQ preferred (X25519MLKEM768); classical also accepted"
+    "reason": "PQ preferred (X25519MLKEM768); classical also accepted",
+    "p256_ca": "none",
+    "server_key_p256": "no"
   },
   "openssl_chain": null,
   "probes": 9,
@@ -370,8 +377,9 @@ pqsweep -f targets.txt | jq -r '.assessment.tier' | sort | uniq -c
 # endpoints that still accept TLS 1.0 or 1.1
 pqsweep -f targets.txt | jq -r 'select(.flags.legacy_tls == "yes") | "\(.fqdn // .ip):\(.port)"'
 
-# endpoints whose chain has an ECDSA P-256 CA key (every CA note, and no other note, says "CA key")
-pqsweep -f targets.txt | jq -r 'select(.assessment.reason | contains("CA key")) | "\(.fqdn // .ip):\(.port)"'
+# endpoints whose chain has an ECDSA P-256 CA key, and the finding (the same endpoints as
+# select(.assessment.reason | contains("CA key")): every CA note, and no other note, says "CA key")
+pqsweep -f targets.txt | jq -r 'select(.assessment.p256_ca | . != null and . != "none") | "\(.fqdn // .ip):\(.port) \(.assessment.p256_ca)"'
 
 # with --openssl: endpoints where openssl's copy of the chain disagrees, or it was sent another certificate
 pqsweep --openssl -f targets.txt | jq -r 'select(.openssl_chain.result == "disagrees" or .openssl_chain.result == "different_cert") | "\(.fqdn // .ip):\(.port) \(.openssl_chain.result)"'

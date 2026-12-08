@@ -256,10 +256,27 @@ func Assess(r model.Result) model.Assessment {
 		a := verdict(row.class, tier, reason)
 		if tier == model.TierNotAssessed {
 			a.Cause = causeInconclusive // the only unassessed row of the table
+		} else {
+			a.P256CA, a.ServerKeyP256 = certKeyFindings(r)
 		}
 		return a
 	}
 	panic("assess: the table's last row must match everything")
+}
+
+// certKeyFindings are the ECDSA P-256 findings an assessed endpoint's
+// notes give, for assessment.p256_ca and assessment.server_key_p256. The
+// server key is not_tested if no certificate was recorded, as in the
+// --openssl cross-check.
+func certKeyFindings(r model.Result) (*model.CAKeyFinding, *model.TriState) {
+	ca, key := r.CertKeys.CA, model.NotTested
+	if r.CertFingerprint() != "" {
+		key = model.No
+		if r.CertKeys.LeafP256 {
+			key = model.Yes
+		}
+	}
+	return &ca, &key
 }
 
 func verdict(c model.Classification, t model.Tier, reason string) model.Assessment {
@@ -303,22 +320,23 @@ func ParseFailOn(s string) (FailOn, error) {
 // TLS 1.0/1.1 checks even under --quick.
 func (f FailOn) Legacy() bool { return f.legacy }
 
-// Triggered reports whether r meets any of the conditions.
+// Triggered reports whether r meets any of the conditions. Apart from
+// intercepted, none is met by an endpoint that wasn't assessed.
 func (f FailOn) Triggered(r model.Result) bool {
 	t := r.Assessment.Tier
 	return (f.amber && (t == model.TierReconfigure || t == model.TierUpgrade)) ||
 		(f.red && t == model.TierUpgrade) ||
 		// An intercepted endpoint's TLS versions are the block page's, not
-		// the name's.
-		(f.legacy && r.Flags.LegacyTLS == model.Yes && r.Status != model.StatusIntercepted) ||
+		// the name's; an inconclusive one's are true, but it has no verdict.
+		(f.legacy && r.Flags.LegacyTLS == model.Yes && t != model.TierNotAssessed) ||
 		(f.p256CA && HasP256CA(r)) ||
 		(f.intercepted && r.Status == model.StatusIntercepted)
 }
 
 // HasP256CA reports whether r is an assessed endpoint whose served chain
-// shows an ECDSA P-256 CA key: one with a CA note in its reason. The
-// table's count and --fail-on p256-ca use it, so they cover the same
-// endpoints as the notes. Like every condition, it is never met by an
+// shows an ECDSA P-256 CA key: one with a CA note in its reason, and an
+// assessment.p256_ca other than none. The table's count and --fail-on
+// p256-ca use it, so they cover the same endpoints as the notes. Like every condition, it is never met by an
 // endpoint that wasn't assessed.
 func HasP256CA(r model.Result) bool {
 	return r.Status == model.StatusOK && r.Assessment.Tier != model.TierNotAssessed && r.CertKeys.CA != model.CAKeyNone
