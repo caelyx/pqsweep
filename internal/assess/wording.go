@@ -164,3 +164,51 @@ func CrossCheckSummary(tool string, rs []model.Result) string {
 		verb(counts[model.OpenSSLFailed], "failed", "failed"),
 	}, " · ") + " (details: openssl_chain in JSON Lines; openssl_result and openssl_detail in the CSV)"
 }
+
+// coverageNote is the note for an assessed endpoint whose certificate
+// doesn't cover the name sent. It never changes the tier: third-party SaaS
+// and CDN content certificates often don't.
+const coverageNote = "certificate doesn't cover this name"
+
+// interceptionDetail states the evidence behind status intercepted: what
+// was observed first, then what it probably means.
+func interceptionDetail(r model.Result) string {
+	ic := r.Interception
+	if ic == nil {
+		return ""
+	}
+	cert := ""
+	if r.Cert != nil && r.Cert.SubjectCN != "" {
+		cert = " (" + strconvQuote(r.Cert.SubjectCN) + ")"
+	}
+	var s string
+	switch ic.Kind {
+	case model.InterceptSharedCert:
+		s = fmt.Sprintf("%d names at this address got one certificate%s that covers none of them; the DNS answer is probably a filter's, not the name's", ic.Names, cert)
+		if ic.Product != "" {
+			s += " · the certificate is the " + ic.Product + "'s block page"
+		}
+	case model.InterceptCertSignature:
+		s = "the certificate served" + cert + " is the " + ic.Product + "'s block page, and doesn't cover this name; the DNS answer is a filter's, not the name's"
+	case model.InterceptAddrSignature:
+		s = "the DNS answer, " + r.IP + ", is " + article(ic.Product) + " " + ic.Product + " block-page address, so it wasn't probed; the answer is a filter's, not the name's"
+	case model.InterceptAnswersEverything:
+		s = "the resolver also gave this answer, " + r.IP + ", for a made-up name that can't exist, so it wasn't probed; the answer is probably the resolver's, not the name's"
+	}
+	if ic.VerifyDNS != "" {
+		s += " · --verify-dns: " + ic.VerifyDNS
+	}
+	return s
+}
+
+// strconvQuote quotes s with plain double quotes. s has already passed
+// through model.SafeText, so it holds nothing that needs escaping for a
+// terminal.
+func strconvQuote(s string) string { return `"` + s + `"` }
+
+func article(word string) string {
+	if word != "" && strings.ContainsRune("AEIOU", rune(word[0])) {
+		return "an"
+	}
+	return "a"
+}

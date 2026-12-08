@@ -63,7 +63,11 @@ func okResult() Result {
 			NotAfter:     time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC),
 			PublicKeyAlg: "ECDSA-P256",
 			SignatureAlg: "ECDSA-SHA256",
+			IssuerCN:     "Example CA",
+			SHA256:       "3f9a",
+			CoversName:   ptr(Yes),
 		},
+		DNS:        &DNSInfo{Resolver: "system"},
 		Probes:     9,
 		DurationMS: 812,
 		ScannedAt:  time.Date(2026, 12, 4, 9, 12, 0, 0, aedt),
@@ -104,7 +108,6 @@ func timeoutResult() Result {
 func opensslResult() Result {
 	r := okResult()
 	r.Probes = 10
-	r.CertSHA256 = "3f9a"
 	r.CertKeys = CertKeys{CA: CAKeyIssuing, LeafP256: true}
 	r.OpenSSLChain = &OpenSSLChain{
 		Result:        OpenSSLDisagrees,
@@ -121,11 +124,44 @@ func opensslResult() Result {
 	return r
 }
 
+// interceptedResult is one of 111 names that a filtering resolver pointed
+// at a block page: the probes completed, but the shared certificate covers
+// none of the names, so the verdict was never established.
+func interceptedResult() Result {
+	r := okResult()
+	r.CNAMEChain = nil
+	r.IP = "208.91.112.55"
+	r.Scope = ScopeOut
+	r.Status = StatusIntercepted
+	r.Cert = &Cert{
+		SubjectCN:    "Fortiguard SDNS Blocked Page",
+		NotAfter:     time.Date(2036, 1, 1, 0, 0, 0, 0, time.UTC),
+		PublicKeyAlg: "ECDSA-P256",
+		SignatureAlg: "ECDSA-SHA256",
+		IssuerCN:     "Fortiguard SDNS Blocked Page",
+		SHA256:       "b10c",
+		CoversName:   ptr(No),
+	}
+	r.Interception = &Interception{Kind: InterceptSharedCert, Names: 111, Product: "FortiGuard DNS filter"}
+	return r
+}
+
+// verifiedResult is a name that --verify-dns re-resolved: the configured
+// resolver answered with a block page, and the second resolver's address
+// was probed instead.
+func verifiedResult() Result {
+	r := okResult()
+	r.DNS = &DNSInfo{Resolver: "verify-dns 192.0.2.53:53", ConfiguredAnswer: []string{"208.91.112.55"}}
+	return r
+}
+
 func TestResultJSONMatchesGolden(t *testing.T) {
 	cases := map[string]Result{
 		"result_ok.golden.json":      okResult(),
 		"result_timeout.golden.json": timeoutResult(),
 		"result_openssl.golden.json": opensslResult(),
+		"result_intercepted.golden.json": interceptedResult(),
+		"result_verified.golden.json":    verifiedResult(),
 	}
 	for file, r := range cases {
 		t.Run(file, func(t *testing.T) {
@@ -239,5 +275,43 @@ func TestResultRoundTripsWithACrossCheck(t *testing.T) {
 	var f CAKeyFinding
 	if err := f.UnmarshalText([]byte("higher up")); err == nil {
 		t.Error("an unknown finding was accepted")
+	}
+}
+
+// covers_name and dns are null when they don't apply: an address target
+// sends no SNI and resolves no name.
+func TestCoversNameAndDNSAreNullWhenTheyDontApply(t *testing.T) {
+	r := okResult()
+	r.SNI, r.FQDN, r.DNS = nil, nil, nil
+	r.Cert.CoversName = nil
+	got, _ := json.Marshal(r)
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(got, &m); err != nil {
+		t.Fatal(err)
+	}
+	var c map[string]json.RawMessage
+	if err := json.Unmarshal(m["cert"], &c); err != nil {
+		t.Fatal(err)
+	}
+	if string(m["dns"]) != "null" || string(c["covers_name"]) != "null" {
+		t.Errorf("dns = %s, cert.covers_name = %s; want null for both", m["dns"], c["covers_name"])
+	}
+	var d map[string]json.RawMessage
+	got, _ = json.Marshal(okResult())
+	_ = json.Unmarshal(got, &m)
+	_ = json.Unmarshal(m["dns"], &d)
+	if string(d["configured_answer"]) != "null" {
+		t.Errorf("dns.configured_answer = %s; want null when --verify-dns didn't replace the answer", d["configured_answer"])
+	}
+}
+
+// The fingerprint the --openssl cross-check compares with is the one in
+// the output.
+func TestCertFingerprintIsTheRecordedCertificates(t *testing.T) {
+	if got := okResult().CertFingerprint(); got != "3f9a" {
+		t.Errorf("CertFingerprint = %q, want 3f9a", got)
+	}
+	if got := timeoutResult().CertFingerprint(); got != "" {
+		t.Errorf("CertFingerprint with no certificate = %q, want empty", got)
 	}
 }

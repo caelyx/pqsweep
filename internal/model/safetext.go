@@ -54,7 +54,7 @@ func unsafeRune(r rune) bool {
 
 // Sanitised returns r with SafeText applied to every field a peer, DNS or
 // an external tool can fill: the error and its cause, the names, the CNAME
-// chain, the certificate's subject and SANs, and everything the --openssl
+// chain, the certificate's subject, issuer and SANs, and everything the --openssl
 // cross-check recorded. Inputs stay as the operator typed them. r itself
 // isn't changed.
 func (r Result) Sanitised() Result {
@@ -80,7 +80,7 @@ func (r Result) Sanitised() Result {
 	r.Cause.Detail = SafeText(r.Cause.Detail)
 	if r.Cert != nil {
 		c := *r.Cert
-		c.SubjectCN, c.SANs = SafeText(c.SubjectCN), safeAll(c.SANs)
+		c.SubjectCN, c.SANs, c.IssuerCN = SafeText(c.SubjectCN), safeAll(c.SANs), SafeText(c.IssuerCN)
 		r.Cert = &c
 	}
 	if r.OpenSSLChain != nil {

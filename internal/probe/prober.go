@@ -588,8 +588,6 @@ func (s *session) observeLocked(o outcome) {
 		c := certInfo(o.certs[0])
 		s.r.Cert = &c
 		s.r.CertKeys = certKeys(o.certs) // the same handshake's chain
-		sum := sha256.Sum256(o.certs[0].Raw)
-		s.r.CertSHA256 = hex.EncodeToString(sum[:])
 	}
 	if o.certRequested {
 		s.certRequested = true
@@ -871,8 +869,11 @@ func certInfo(c *x509.Certificate) model.Cert {
 	if more := len(sans) - maxSANs; more > 0 {
 		sans = append(sans[:maxSANs], fmt.Sprintf("… (%d more not recorded)", more))
 	}
+	sum := sha256.Sum256(c.Raw)
 	return model.Cert{
 		SubjectCN:    c.Subject.CommonName,
+		IssuerCN:     c.Issuer.CommonName,
+		SHA256:       hex.EncodeToString(sum[:]),
 		SANs:         sans,
 		NotAfter:     c.NotAfter.UTC(),
 		PublicKeyAlg: PublicKeyAlg(c),

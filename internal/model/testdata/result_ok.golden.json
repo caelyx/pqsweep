@@ -11,6 +11,10 @@
   "cname_chain": [
     "www.example.com.cdn.example.net"
   ],
+  "dns": {
+    "resolver": "system",
+    "configured_answer": null
+  },
   "scope": "in",
   "status": "ok",
   "error": null,
@@ -60,7 +64,10 @@
     ],
     "not_after": "2027-03-01T00:00:00Z",
     "public_key_alg": "ECDSA-P256",
-    "signature_alg": "ECDSA-SHA256"
+    "signature_alg": "ECDSA-SHA256",
+    "issuer_cn": "Example CA",
+    "sha256": "3f9a",
+    "covers_name": "yes"
   },
   "assessment": {
     "classification": "PQ_PREFERRED",

@@ -46,7 +46,7 @@ func parsed(t *testing.T, c tls.Certificate) []*x509.Certificate {
 // ownRecord is what pqsweep's own handshake recorded for chain.
 func ownRecord(chain []*x509.Certificate) model.Result {
 	return model.Result{Status: model.StatusOK, Probes: 3, DurationMS: 10,
-		CertSHA256: fingerprint(chain[0]), CertKeys: probe.ChainKeys(chain)}
+		Cert: &model.Cert{SHA256: fingerprint(chain[0])}, CertKeys: probe.ChainKeys(chain)}
 }
 
 func pemOf(c *x509.Certificate) string {
@@ -247,7 +247,7 @@ func TestComparison(t *testing.T) {
 	leafMisread := ownRecord(p256Int)
 	leafMisread.CertKeys.LeafP256 = true
 	noCert := ownRecord(p256Int)
-	noCert.CertSHA256, noCert.CertKeys = "", model.CertKeys{}
+	noCert.Cert, noCert.CertKeys = nil, model.CertKeys{}
 
 	cases := []struct {
 		name    string
@@ -277,7 +277,7 @@ func TestComparison(t *testing.T) {
 				t.Errorf("got %s, %s, %+v, %+v\nwant %s, %s, %+v, %+v", oc.Result, *oc.ServerCert, *oc.P256CA, *oc.ServerKeyP256,
 					c.want, c.match, c.pair, c.keyPair)
 			}
-			if r.CertKeys != c.own.CertKeys || r.Status != model.StatusOK || r.CertSHA256 != c.own.CertSHA256 {
+			if r.CertKeys != c.own.CertKeys || r.Status != model.StatusOK || r.CertFingerprint() != c.own.CertFingerprint() {
 				t.Error("the cross-check changed pqsweep's own findings")
 			}
 		})
