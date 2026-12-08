@@ -64,10 +64,14 @@ const ChromeP256Distrust = "15 Mar 2027"
 // caKeyNote is the note for each finding about ECDSA P-256 CA keys. A
 // finding about the issuing CA is definite, because every path Chrome
 // could build goes through that key; one higher up is a "may", because
-// Chrome might build a path that avoids it.
+// Chrome might build a path that avoids it. The replacement must come
+// from a CA without a P-256 key: Chrome's announcement says one "that
+// does not use an ECDSA P-256 key". Every note here says "CA key", and
+// no other note does, so a filter on the reason text still finds them
+// (the structured finding is assessment.p256_ca).
 var caKeyNote = map[model.CAKeyFinding]string{
-	model.CAKeyIssuing:         "issuing CA key is ECDSA P-256: Chrome plans to distrust it from " + ChromeP256Distrust + " — get a replacement certificate",
-	model.CAKeyIssuingInferred: "issuing CA key looks ECDSA P-256 (inferred): Chrome plans to distrust it from " + ChromeP256Distrust + " — get a replacement certificate",
+	model.CAKeyIssuing:         "issuing CA key is ECDSA P-256: Chrome plans to distrust it from " + ChromeP256Distrust + " — get a replacement certificate from a CA without a P-256 key",
+	model.CAKeyIssuingInferred: "issuing CA key looks ECDSA P-256 (inferred): Chrome plans to distrust it from " + ChromeP256Distrust + " — get a replacement certificate from a CA without a P-256 key",
 	model.CAKeyHigher:          "chain has an ECDSA P-256 CA key: Chrome may distrust from " + ChromeP256Distrust,
 	model.CAKeyRootInferred:    "root CA key looks ECDSA P-256 (inferred): Chrome may distrust from " + ChromeP256Distrust,
 }
@@ -102,8 +106,8 @@ func P256CASummary(n int) string {
 }
 
 // opensslFinding says what openssl's copy of the chain shows about CA
-// keys. It never says "CA key": the README finds the P-256 CA notes by
-// those words.
+// keys. It never says "CA key", which only the P-256 CA notes say, so a
+// filter on the reason text that finds them finds nothing else.
 var opensslFinding = map[model.CAKeyFinding]string{
 	model.CAKeyNone:            "no CA's key is ECDSA P-256",
 	model.CAKeyIssuing:         "the issuing CA's key is ECDSA P-256",

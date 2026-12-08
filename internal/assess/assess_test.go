@@ -372,8 +372,8 @@ func TestFailOn(t *testing.T) {
 // one CA note is given, and the server-key note follows it.
 func TestCertKeyNotes(t *testing.T) {
 	const (
-		issuing         = " · issuing CA key is ECDSA P-256: Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate"
-		issuingInferred = " · issuing CA key looks ECDSA P-256 (inferred): Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate"
+		issuing         = " · issuing CA key is ECDSA P-256: Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate from a CA without a P-256 key"
+		issuingInferred = " · issuing CA key looks ECDSA P-256 (inferred): Chrome plans to distrust it from 15 Mar 2027 — get a replacement certificate from a CA without a P-256 key"
 		higher          = " · chain has an ECDSA P-256 CA key: Chrome may distrust from 15 Mar 2027"
 		rootInferred    = " · root CA key looks ECDSA P-256 (inferred): Chrome may distrust from 15 Mar 2027"
 		leaf            = " · server key is ECDSA P-256 (not distrusted; migration advised)"

@@ -58,7 +58,7 @@ func parseFlags(args []string) (*pflag.FlagSet, flags, error) {
 	fs.BoolVar(&f.active, "active", false, "also brute-force subdomains with dnsx (needs --wordlist)")
 	fs.StringVar(&f.wordlist, "wordlist", "", "wordlist `FILE` for --active")
 	fs.StringVar(&f.resolvers, "resolvers", "", "`FILE` of DNS resolvers to use instead of the system's, for pqsweep's own lookups and for dnsx")
-	fs.StringVar(&f.verifyDNS, "verify-dns", "", "off by default. Ask a second DNS `RESOLVER` (ip or ip:port, plain DNS) about the names whose answer looks like a DNS filter's block page or a made-up answer, and only those; probe what it answers instead; after 3 lookups in a row get no answer, it isn't asked again. Those names are sent to it, including names you typed. Use a resolver that doesn't filter: some public resolvers do (Quad9's default service answers NXDOMAIN for names it blocks)")
+	fs.StringVar(&f.verifyDNS, "verify-dns", "", "off by default. Ask a second DNS `RESOLVER` (ip or ip:port, plain DNS) about the names marked intercepted, and only those; probe what it answers instead, within --max-hosts; after 3 lookups in a row get no answer, it isn't asked again. Those names are sent to it, including names you typed. Use a resolver that doesn't filter: some public resolvers do (Quad9's default service answers NXDOMAIN for names it blocks). A filter on the network path can rewrite plain DNS to any resolver, so the same answer from both doesn't prove it genuine")
 	fs.BoolVar(&f.ipv6, "ipv6", false, "also resolve and probe IPv6 (AAAA) addresses of names")
 	fs.BoolVar(&f.allIPs, "all-ips", false, "probe every resolved address, not just the first of each family")
 	fs.Uint64Var(&f.maxHosts, "max-hosts", target.DefaultMaxHosts, "refuse to probe more than `N` endpoints (addresses × ports, names included)")
@@ -79,7 +79,7 @@ func parseFlags(args []string) (*pflag.FlagSet, flags, error) {
 	fs.StringVar(&f.sort, "sort", "best", "table and CSV `ORDER`: best or worst first")
 	fs.BoolVar(&f.showUnassessed, "show-unassessed", false, "when enumerating, also show endpoints that couldn't be assessed in the table (CSV and JSON Lines always include them)")
 	fs.StringVar(&f.colour, "colour", "auto", "colour the table: `MODE` is auto, always or never; NO_COLOR is respected")
-	fs.StringVar(&f.failOn, "fail-on", "", "exit with status 2 if any endpoint meets one of these comma-separated `CONDITIONS`: amber or reconfigure (RECONFIGURE or worse), red or upgrade (UPGRADE), legacy (TLS 1.0/1.1 enabled), p256-ca (the certificate chain has, or for its root looks to have, an ECDSA P-256 CA key, which Chrome plans to distrust from "+assess.ChromeP256Distrust+"), intercepted (the DNS answer for a name looks like a filter's block page or a made-up answer, so it wasn't assessed). Apart from intercepted, a condition is never met by an endpoint that couldn't be assessed, or by an inconclusive check, so status 0 doesn't mean every endpoint passed")
+	fs.StringVar(&f.failOn, "fail-on", "", "exit with status 2 if any endpoint meets one of these comma-separated `CONDITIONS`: amber or reconfigure (RECONFIGURE or worse), red or upgrade (UPGRADE), legacy (TLS 1.0/1.1 enabled), p256-ca (the certificate chain has, or for its root looks to have, an ECDSA P-256 CA key, which Chrome intends to distrust from "+assess.ChromeP256Distrust+"), intercepted (a name wasn't assessed because its DNS answer looks like a filter's: a block-page or sinkhole address, the answer for names that can't exist, or one certificate covering none of 10 or more names at one address, which may instead be a front end's default certificate). Apart from intercepted, a condition is never met by an endpoint that couldn't be assessed, or by an inconclusive check, so status 0 doesn't mean every endpoint passed")
 	fs.BoolVar(&f.noProgress, "no-progress", false, "don't show the progress bar and running results on a terminal")
 	fs.BoolVarP(&f.quiet, "quiet", "q", false, "only report errors on standard error")
 	fs.BoolVarP(&f.verbose, "verbose", "v", false, "explain each endpoint that couldn't be assessed")
@@ -127,11 +127,14 @@ Exit status:
   0    done
   1    usage or configuration error (including a missing external tool)
   2    a --fail-on condition was met
-  3    interrupted, an output failed, or a fatal error (partial results are
-       still written)
+  3    interrupted, an output failed, or a fatal error (the results so far
+       are written; a run stopped while it reads targets, enumerates or
+       resolves names has none, and leaves existing output files as they were)
   4    nothing could be assessed
   130  stopped at once by a second Ctrl-C: no table or CSV is written (JSON
-       Lines already written are kept)
+       Lines already written are kept); a second SIGTERM, SIGHUP or SIGQUIT
+       stops it the same way, with 143, 129 or 131
+When more than one applies, 3 takes precedence over 2, and 2 over 4.
 `
 
 // verdictHelp is the legend of the verdicts and the caveat that goes with
