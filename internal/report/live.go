@@ -51,6 +51,7 @@ type Live struct {
 	probing, interrupted bool
 	stopped              bool
 	total, done          uint64
+	held                 int // finished, but held back for the shared-certificate check
 	tally                map[model.Tier]int
 	recent               []model.Result // latest assessed results, oldest first
 	hostWidth            int
@@ -160,6 +161,21 @@ func (l *Live) Add(r model.Result) {
 		l.recent = append(l.recent, r)
 		l.hostWidth = min(liveHostWidth, max(l.hostWidth, runeWidth(HostCell(r, l.o.AllIPs))))
 	}
+	if l.o.Tick == 0 {
+		l.draw()
+	}
+}
+
+// Held says how many finished endpoints are held back for the
+// shared-certificate check: they count as done, and the tally says they
+// are waiting, without a verdict.
+func (l *Live) Held(n int) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.held = n
 	if l.o.Tick == 0 {
 		l.draw()
 	}
@@ -289,6 +305,10 @@ func (l *Live) totals(width int) string {
 		plain = append(plain, part)
 		painted = append(painted, paint(l.o.Colour, tier, part))
 	}
+	if l.held > 0 {
+		part := fmt.Sprintf("%d held back", l.held)
+		plain, painted = append(plain, part), append(painted, part)
+	}
 	if line := "  " + strings.Join(plain, " · "); runeWidth(line) > width {
 		return cutEnd(line, width)
 	}
@@ -303,20 +323,21 @@ func (l *Live) status(width int) string {
 		tail := " … elapsed " + elapsed
 		return cutEnd(string(frame)+" "+cutEnd(l.stage, width-2-runeWidth(tail))+tail, width)
 	}
+	done := l.done + uint64(l.held)
 	pct := uint64(100)
 	if l.total > 0 {
-		pct = min(100, l.done*100/l.total)
+		pct = min(100, done*100/l.total)
 	}
 	left := estimatingText
 	switch probing := now.Sub(l.probeStart); {
 	case l.interrupted:
 		left = "stopping"
-	case l.done > 0 && probing >= 3*time.Second:
-		remaining := float64(l.total - min(l.done, l.total))
-		left = timeLeft(time.Duration(min(probing.Seconds()*remaining/float64(l.done), 1e6) * float64(time.Second)))
+	case done > 0 && probing >= 3*time.Second:
+		remaining := float64(l.total - min(done, l.total))
+		left = timeLeft(time.Duration(min(probing.Seconds()*remaining/float64(done), 1e6) * float64(time.Second)))
 	}
 	total := FormatCount(l.total)
-	suffix := fmt.Sprintf(" %3d%%  %*s/%s  elapsed %s  %s", pct, runeWidth(total), FormatCount(l.done), total, elapsed, left)
+	suffix := fmt.Sprintf(" %3d%%  %*s/%s  elapsed %s  %s", pct, runeWidth(total), FormatCount(done), total, elapsed, left)
 	// Size the bar for the longest time-left text and an h:mm:ss clock, so
 	// it keeps its width as they change.
 	barWidth := width - runeWidth(suffix) + runeWidth(left) - len(estimatingText) + len(elapsed) - max(len(elapsed), len("0:00:00")) - 2

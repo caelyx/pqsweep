@@ -26,14 +26,25 @@ type Lookup struct {
 	Status    model.Status // "" on success, else nxdomain or dns_error
 	Err       error
 	Detail    string // with dns_error, how the lookup failed, without the name ("timed out")
+	// Resolver answered (or last failed) the lookup: "system", or a
+	// --resolvers entry as "ip:port".
+	Resolver string
 }
 
 // Resolver resolves names with bounded concurrency.
 type Resolver struct {
-	Timeout time.Duration // per name, covering every retry (DefaultLookupTimeout)
-	r       *net.Resolver
+	Timeout time.Duration // per name and attempt, covering the resolver library's retries (DefaultLookupTimeout)
+	// Each name's lookup (A, AAAA and CNAME) goes to one server, so the
+	// record can say which answered; names take the servers in turn.
+	servers []server
+	next    atomic.Uint64
 	network string
 	sem     chan struct{}
+}
+
+type server struct {
+	name string // "system", or "ip:port"
+	r    *net.Resolver
 }
 
 // DefaultConcurrency is the number of lookups in flight.
@@ -43,30 +54,46 @@ const DefaultConcurrency = 50
 // seconds per name rather than the resolver library's full retry budget.
 const DefaultLookupTimeout = 10 * time.Second
 
-// NewResolver uses the system's resolver configuration, or round-robins
-// through servers ("ip:port") if any are given (--resolvers). With ipv6 it
-// resolves AAAA as well as A.
+// SystemResolver is how a lookup through the system's configuration is
+// named.
+const SystemResolver = "system"
+
+// NewResolver uses the system's resolver configuration, or the servers
+// ("ip:port") if any are given (--resolvers), one per name in turn. With
+// ipv6 it resolves AAAA as well as A.
 func NewResolver(servers []string, ipv6 bool, concurrency int) *Resolver {
 	if concurrency <= 0 {
 		concurrency = DefaultConcurrency
 	}
-	r := &net.Resolver{PreferGo: true}
-	if len(servers) > 0 {
-		var next atomic.Uint64
-		r.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
-			server := servers[(next.Add(1)-1)%uint64(len(servers))]
+	var ss []server
+	for _, addr := range servers {
+		ss = append(ss, server{addr, &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			var d net.Dialer
-			return d.DialContext(ctx, network, server)
-		}
+			return d.DialContext(ctx, network, addr)
+		}}})
+	}
+	if len(ss) == 0 {
+		ss = []server{{SystemResolver, &net.Resolver{PreferGo: true}}}
 	}
 	network := "ip4"
 	if ipv6 {
 		network = "ip"
 	}
-	return &Resolver{Timeout: DefaultLookupTimeout, r: r, network: network, sem: make(chan struct{}, concurrency)}
+	return &Resolver{Timeout: DefaultLookupTimeout, servers: ss, network: network, sem: make(chan struct{}, concurrency)}
 }
 
-// Resolve looks up host's addresses and canonical name.
+// Name names the resolvers: "system", or the servers, comma-separated.
+func (r *Resolver) Name() string {
+	names := make([]string, len(r.servers))
+	for i, s := range r.servers {
+		names[i] = s.name
+	}
+	return strings.Join(names, ",")
+}
+
+// Resolve looks up host's addresses and canonical name on the next server.
+// If that lookup fails (not NXDOMAIN, which is an answer), it is tried
+// once on the server after it.
 func (r *Resolver) Resolve(ctx context.Context, host string) Lookup {
 	select {
 	case r.sem <- struct{}{}:
@@ -74,13 +101,22 @@ func (r *Resolver) Resolve(ctx context.Context, host string) Lookup {
 	case <-ctx.Done():
 		return Lookup{Status: model.StatusDNSError, Err: ctx.Err()}
 	}
+	i := int((r.next.Add(1) - 1) % uint64(len(r.servers)))
+	l := r.resolveOn(ctx, r.servers[i], host)
+	if l.Status == model.StatusDNSError && len(r.servers) > 1 && ctx.Err() == nil {
+		l = r.resolveOn(ctx, r.servers[(i+1)%len(r.servers)], host)
+	}
+	return l
+}
+
+func (r *Resolver) resolveOn(ctx context.Context, s server, host string) Lookup {
 	if r.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, r.Timeout)
 		defer cancel()
 	}
 	fq := host + "." // absolute: no search-domain expansion
-	ips, err := r.r.LookupNetIP(ctx, r.network, fq)
+	ips, err := s.r.LookupNetIP(ctx, r.network, fq)
 	if err != nil {
 		// Go names the system resolver even when --resolvers is used, so
 		// describe the failure by name only.
@@ -88,15 +124,15 @@ func (r *Resolver) Resolve(ctx context.Context, host string) Lookup {
 		detail := err.Error()
 		switch {
 		case errors.As(err, &de) && de.IsNotFound:
-			return Lookup{Status: model.StatusNXDomain, Err: fmt.Errorf("lookup %s: no such host", host)}
+			return Lookup{Status: model.StatusNXDomain, Err: fmt.Errorf("lookup %s: no such host", host), Resolver: s.name}
 		case errors.As(err, &de) && de.IsTimeout, errors.Is(err, context.DeadlineExceeded):
 			detail = "timed out"
 		case errors.As(err, &de):
 			detail = de.Err
 		}
-		return Lookup{Status: model.StatusDNSError, Err: fmt.Errorf("lookup %s: %s", host, detail), Detail: detail}
+		return Lookup{Status: model.StatusDNSError, Err: fmt.Errorf("lookup %s: %s", host, detail), Detail: detail, Resolver: s.name}
 	}
-	var l Lookup
+	l := Lookup{Resolver: s.name}
 	for _, ip := range ips {
 		l.Addrs = append(l.Addrs, ip.Unmap())
 	}
@@ -109,7 +145,7 @@ func (r *Resolver) Resolve(ctx context.Context, host string) Lookup {
 		}
 		return 1
 	})
-	if cname, err := r.r.LookupCNAME(ctx, fq); err == nil {
+	if cname, err := s.r.LookupCNAME(ctx, fq); err == nil {
 		if c := strings.ToLower(strings.TrimSuffix(cname, ".")); c != host {
 			l.Canonical = c
 		}

@@ -2,6 +2,9 @@ package assess
 
 import (
 	"fmt"
+	"net"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/caelyx/pqsweep/internal/model"
@@ -211,4 +214,74 @@ func article(word string) string {
 		return "an"
 	}
 	return "a"
+}
+
+// InterceptionSummary is the table's lines on endpoints whose DNS answer
+// looks like a substitute: one line for each address and certificate, most
+// endpoints first. Each says what was observed, then what it means for
+// the verdicts.
+func InterceptionSummary(rs []model.Result) []string {
+	type key struct {
+		kind    model.InterceptKind
+		ip      string
+		port    int
+		fp      string
+		product string
+		kept    bool // a group inside --scope: verdicts stand
+	}
+	counts := map[key]int{}
+	var order []key
+	for _, r := range rs {
+		ic := r.Interception
+		if ic == nil {
+			continue
+		}
+		k := key{ic.Kind, r.IP, r.Port, r.CertFingerprint(), ic.Product, r.Status != model.StatusIntercepted}
+		if counts[k] == 0 {
+			order = append(order, k)
+		}
+		counts[k]++
+	}
+	slices.SortStableFunc(order, func(a, b key) int { return counts[b] - counts[a] })
+	var lines []string
+	for _, k := range order {
+		n := counts[k]
+		endpoints := fmt.Sprintf("%d endpoints", n)
+		if n == 1 {
+			endpoints = "1 endpoint"
+		}
+		at := k.ip
+		if k.port != 443 {
+			at = net.JoinHostPort(k.ip, strconv.Itoa(k.port))
+		}
+		var s string
+		switch k.kind {
+		case model.InterceptSharedCert:
+			share := "share"
+			if n == 1 {
+				share = "shares"
+			}
+			s = fmt.Sprintf("%s at %s %s one certificate that covers none of their names", endpoints, at, share)
+			switch {
+			case k.kept:
+				s += " (verdicts kept: the address is inside --scope)"
+			case k.product != "":
+				s += " (not assessed: possible DNS block page; it is the " + k.product + "'s)"
+			default:
+				s += " (not assessed: possible DNS block page)"
+			}
+		case model.InterceptCertSignature:
+			was := "were"
+			if n == 1 {
+				was = "was"
+			}
+			s = fmt.Sprintf("%s at %s %s served the %s's block page (not assessed)", endpoints, at, was, k.product)
+		case model.InterceptAddrSignature:
+			s = fmt.Sprintf("%s resolved to %s, %s %s block-page address (not assessed, not probed)", endpoints, k.ip, article(k.product), k.product)
+		case model.InterceptAnswersEverything:
+			s = fmt.Sprintf("%s resolved to %s, which the resolver also gives for names that can't exist (not assessed, not probed)", endpoints, k.ip)
+		}
+		lines = append(lines, s)
+	}
+	return lines
 }

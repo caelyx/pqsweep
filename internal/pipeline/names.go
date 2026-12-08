@@ -223,6 +223,9 @@ func nameJobs(n *name, l discover.Lookup, o NameOptions) []Job {
 		if l.Canonical != "" {
 			r.CNAMEChain = []string{l.Canonical}
 		}
+		if l.Resolver != "" {
+			r.DNS = &model.DNSInfo{Resolver: l.Resolver}
+		}
 		return r
 	}
 

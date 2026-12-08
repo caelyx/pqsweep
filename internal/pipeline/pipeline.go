@@ -343,6 +343,7 @@ func finalise(r model.Result, tool model.Tool) model.Result {
 // carryOver copies the planning metadata of a job onto its record.
 func carryOver(r, base model.Result) model.Result {
 	r.Inputs, r.Source, r.FQDN, r.Scope, r.CNAMEChain = base.Inputs, base.Source, base.FQDN, base.Scope, base.CNAMEChain
+	r.DNS = base.DNS
 	return r
 }
 

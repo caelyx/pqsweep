@@ -366,13 +366,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 	live.Start(count)
 	assessed, hidden, failed := 0, 0, false
-	interrupted := pipeline.Run(runCtx, jobs, prober, pipeline.Options{
-		Concurrency: concurrency,
-		PerHost:     f.perHost,
-		Grace:       f.timeout,
-		Tool:        model.Tool{Version: versionString(), Go: runtime.Version()},
-		CrossCheck:  crossCheck,
-	}, func(r model.Result) {
+	// Every record reaches the outputs, the live view and --fail-on
+	// through the grouper, once, with its final status: records that may
+	// be in a suspect shared-certificate group are held until their
+	// address is finished.
+	grouper := pipeline.NewGrouper(nameJobs, inScope, func(r model.Result) {
 		live.Add(r)
 		if outs.write(r) != nil {
 			cancelRun() // an output is gone: stop, and write what we have to the others
@@ -387,6 +385,18 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		failed = failed || failOn.Triggered(r)
 	})
+	interrupted := pipeline.Run(runCtx, jobs, prober, pipeline.Options{
+		Concurrency: concurrency,
+		PerHost:     f.perHost,
+		Grace:       f.timeout,
+		Tool:        model.Tool{Version: versionString(), Go: runtime.Version()},
+		CrossCheck:  crossCheck,
+	}, func(r model.Result) {
+		grouper.Add(r)
+		live.Held(grouper.Held())
+	})
+	grouper.Flush() // a run cut short: decide on what came in
+	live.Held(0)
 	live.Stop()
 	// A run cut short without a signal was stopped by a failed output.
 	signalled := ctx.Err() != nil

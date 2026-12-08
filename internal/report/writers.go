@@ -230,6 +230,9 @@ func (t *tableWriter) Flush(fin Finish) error {
 	if cut {
 		note(cutNote(t.o.FullOutputs), " ")
 	}
+	for _, s := range assess.InterceptionSummary(t.rs) { // every result, shown or not
+		note(s, "")
+	}
 	p256CA := 0 // every result, shown or not, as in the summary
 	for _, r := range t.rs {
 		if assess.HasP256CA(r) {
@@ -342,7 +345,7 @@ func csvHeader() []string {
 		h = append(h, g.Name)
 	}
 	return append(h, "classical_accepted", "large_clienthello_intolerance", "mtls_required",
-		"status", "scope", "source", "cname_chain", "scanned_at")
+		"status", "scope", "source", "cname_chain", "resolver", "covers_name", "scanned_at")
 }
 
 func tri(t model.TriState) string {
@@ -378,7 +381,25 @@ func csvRow(r model.Result) []string {
 	return append(row,
 		tri(r.PQ.ClassicalAccepted), tri(r.Flags.LargeClientHelloIntolerance), tri(r.Flags.MTLSRequired),
 		string(r.Status), string(r.Scope), string(r.Source), strings.Join(r.CNAMEChain, ";"),
-		r.ScannedAt.Format(time.RFC3339))
+		resolver(r), coversName(r), r.ScannedAt.Format(time.RFC3339))
+}
+
+// resolver is the resolver cell: who answered the name; empty for an
+// address target.
+func resolver(r model.Result) string {
+	if r.DNS == nil {
+		return ""
+	}
+	return r.DNS.Resolver
+}
+
+// coversName is the covers_name cell; empty when no certificate was
+// recorded or no name was sent.
+func coversName(r model.Result) string {
+	if r.Cert == nil || r.Cert.CoversName == nil {
+		return ""
+	}
+	return tri(*r.Cert.CoversName)
 }
 
 // csvSafe defuses spreadsheet formula injection: hostnames from

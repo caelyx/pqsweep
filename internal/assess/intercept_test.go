@@ -128,3 +128,33 @@ func TestBlockPageSignatures(t *testing.T) {
 		t.Error("an ordinary certificate matched a block-page signature")
 	}
 }
+
+func TestInterceptionSummary(t *testing.T) {
+	var rs []model.Result
+	add := func(n int, ip string, port int, fp string, status model.Status, ic model.Interception) {
+		for range n {
+			icc := ic
+			rs = append(rs, model.Result{IP: ip, Port: port, Status: status, Interception: &icc, Cert: &model.Cert{SHA256: fp}})
+		}
+	}
+	add(111, "208.91.112.55", 443, "b10c", model.StatusIntercepted, model.Interception{Kind: model.InterceptSharedCert, Names: 111, Product: "FortiGuard DNS filter"})
+	add(40, "192.0.2.10", 8443, "ap", model.StatusOK, model.Interception{Kind: model.InterceptSharedCert, Names: 40})
+	add(3, "146.112.61.106", 443, "", model.StatusIntercepted, model.Interception{Kind: model.InterceptAddrSignature, Product: "Cisco Umbrella"})
+	add(2, "203.0.113.9", 443, "", model.StatusIntercepted, model.Interception{Kind: model.InterceptAnswersEverything})
+	add(1, "2001:db8::55", 443, "b10c", model.StatusIntercepted, model.Interception{Kind: model.InterceptCertSignature, Product: "FortiGuard DNS filter"})
+	rs = append(rs, model.Result{IP: "203.0.113.1", Port: 443, Status: model.StatusOK})
+	want := []string{
+		"111 endpoints at 208.91.112.55 share one certificate that covers none of their names (not assessed: possible DNS block page; it is the FortiGuard DNS filter's)",
+		"40 endpoints at 192.0.2.10:8443 share one certificate that covers none of their names (verdicts kept: the address is inside --scope)",
+		"3 endpoints resolved to 146.112.61.106, a Cisco Umbrella block-page address (not assessed, not probed)",
+		"2 endpoints resolved to 203.0.113.9, which the resolver also gives for names that can't exist (not assessed, not probed)",
+		"1 endpoint at 2001:db8::55 was served the FortiGuard DNS filter's block page (not assessed)",
+	}
+	got := InterceptionSummary(rs)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if InterceptionSummary(rs[len(rs)-1:]) != nil {
+		t.Error("lines with no interception")
+	}
+}
