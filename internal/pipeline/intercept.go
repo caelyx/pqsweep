@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"fmt"
 	"net/netip"
 
 	"github.com/caelyx/pqsweep/internal/assess"
@@ -100,8 +101,10 @@ func (g *Grouper) Add(r model.Result) {
 	}
 }
 
-// Flush decides every address still waiting, on the evidence so far (the
-// run was cut short), and emits what it held.
+// Flush emits what is still held: the run was cut short. A group that is
+// already big enough is decided as usual. The rest can't be: more names
+// served the same certificate might have made a group, so they are written
+// as not assessed, never with the verdict of what may be a block page.
 func (g *Grouper) Flush() {
 	for ap := range g.held {
 		g.release(ap)
@@ -109,6 +112,7 @@ func (g *Grouper) Flush() {
 }
 
 func (g *Grouper) release(ap netip.AddrPort) {
+	unfinished := g.remaining[ap] > 0
 	rs := g.held[ap]
 	delete(g.held, ap)
 	g.nHeld -= len(rs)
@@ -136,6 +140,10 @@ func (g *Grouper) release(ap netip.AddrPort) {
 			case suspect:
 				product, _ := assess.BlockPageCert(r.Cert.SubjectCN)
 				r = intercept(r, model.Interception{Kind: model.InterceptSharedCert, Names: len(members), Product: product})
+			case unfinished && !g.covered[ap][fp]:
+				if r = signature(r); r.Status != model.StatusIntercepted {
+					r = undecided(r, g.planned[ap]-g.remaining[ap], g.planned[ap])
+				}
 			default:
 				r = signature(r)
 			}
@@ -155,6 +163,14 @@ func signature(r model.Result) model.Result {
 	if product, ok := assess.BlockPageCert(r.Cert.SubjectCN); ok {
 		return intercept(r, model.Interception{Kind: model.InterceptCertSignature, Product: product})
 	}
+	return r
+}
+
+// undecided marks r, held when the run was cut short, as not assessed.
+func undecided(r model.Result, in, planned int) model.Result {
+	e := fmt.Sprintf("interrupted before every name at this address was probed (%d of %d); its certificate doesn't cover this name, so whether these names were sent to a DNS filter's block page wasn't decided", in, planned)
+	r.Status, r.Error = model.StatusError, &e
+	r.Assessment = assess.Assess(r)
 	return r
 }
 

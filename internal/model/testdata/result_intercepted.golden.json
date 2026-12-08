@@ -69,7 +69,7 @@
     "classification": null,
     "tier": "NOT_ASSESSED",
     "tier_rank": 9,
-    "reason": "intercepted: 111 names at this address got one certificate (\"Fortiguard SDNS Blocked Page\") that covers none of them; the DNS answer is probably a filter's, not the name's · the certificate is the FortiGuard DNS filter's block page"
+    "reason": "intercepted: 111 names at this address got one certificate (\"Fortiguard SDNS Blocked Page\") that covers none of them; the DNS answer is probably a filter's, not the name's · the certificate is the FortiGuard DNS filter's block-page certificate"
   },
   "openssl_chain": null,
   "probes": 9,

@@ -181,6 +181,24 @@ func (l *Live) Held(n int) {
 	}
 }
 
+// Expect adds n (which may be negative) to the total: held records were
+// replaced by a different number of records still to come.
+func (l *Live) Expect(n int) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if t := int64(l.total) + int64(n); t > 0 {
+		l.total = uint64(t)
+	} else {
+		l.total = 0
+	}
+	if l.o.Tick == 0 {
+		l.draw()
+	}
+}
+
 // Write prints p (whole log lines) above the live view. With a redraw
 // timer, a burst of lines (-v) doesn't redraw the frame after each one:
 // the timer brings it back.

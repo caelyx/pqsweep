@@ -369,3 +369,18 @@ func TestLiveCountsHeldRecords(t *testing.T) {
 		t.Errorf("tally %q still mentions held records", tally)
 	}
 }
+
+// Expect changes the total when held records are replaced by a different
+// number (--verify-dns), so done never runs past it.
+func TestLiveExpectChangesTheTotal(t *testing.T) {
+	l, buf, _ := testLive(80, 24, false)
+	l.Start(10)
+	l.Held(4)
+	l.Held(0)
+	l.Expect(-2)
+	l.Add(res("www.example.com", "203.0.113.1", 443, model.TierGood, "x"))
+	screen := vt.Render(buf.String())
+	if last := screen[len(screen)-1]; !strings.Contains(last, "1/8") {
+		t.Errorf("bar %q; want 1 of 8 done", last)
+	}
+}

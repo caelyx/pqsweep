@@ -41,9 +41,9 @@ func TestInterceptedIsNotAssessedAndStatesTheEvidence(t *testing.T) {
 		{"shared certificate", model.Interception{Kind: model.InterceptSharedCert, Names: 111}, "208.91.112.55",
 			`intercepted: 111 names at this address got one certificate ("Fortiguard SDNS Blocked Page") that covers none of them; the DNS answer is probably a filter's, not the name's`},
 		{"shared certificate that is a known block page", model.Interception{Kind: model.InterceptSharedCert, Names: 111, Product: "FortiGuard DNS filter"}, "208.91.112.55",
-			`intercepted: 111 names at this address got one certificate ("Fortiguard SDNS Blocked Page") that covers none of them; the DNS answer is probably a filter's, not the name's · the certificate is the FortiGuard DNS filter's block page`},
+			`intercepted: 111 names at this address got one certificate ("Fortiguard SDNS Blocked Page") that covers none of them; the DNS answer is probably a filter's, not the name's · the certificate is the FortiGuard DNS filter's block-page certificate`},
 		{"certificate signature", model.Interception{Kind: model.InterceptCertSignature, Product: "FortiGuard DNS filter"}, "208.91.112.55",
-			`intercepted: the certificate served ("Fortiguard SDNS Blocked Page") is the FortiGuard DNS filter's block page, and doesn't cover this name; the DNS answer is a filter's, not the name's`},
+			`intercepted: the certificate served ("Fortiguard SDNS Blocked Page") is the FortiGuard DNS filter's block-page certificate, and doesn't cover this name; the DNS answer is a filter's, not the name's`},
 		{"address signature", model.Interception{Kind: model.InterceptAddrSignature, Product: "Cisco Umbrella"}, "146.112.61.106",
 			`intercepted: the DNS answer, 146.112.61.106, is a Cisco Umbrella block-page address, so it wasn't probed; the answer is a filter's, not the name's`},
 		{"resolver answers everything", model.Interception{Kind: model.InterceptAnswersEverything}, "203.0.113.9",
@@ -139,12 +139,13 @@ func TestInterceptionSummary(t *testing.T) {
 	}
 	add(111, "208.91.112.55", 443, "b10c", model.StatusIntercepted, model.Interception{Kind: model.InterceptSharedCert, Names: 111, Product: "FortiGuard DNS filter"})
 	add(40, "192.0.2.10", 8443, "ap", model.StatusOK, model.Interception{Kind: model.InterceptSharedCert, Names: 40})
-	add(3, "146.112.61.106", 443, "", model.StatusIntercepted, model.Interception{Kind: model.InterceptAddrSignature, Product: "Cisco Umbrella"})
+	add(2, "146.112.61.106", 443, "", model.StatusIntercepted, model.Interception{Kind: model.InterceptAddrSignature, Product: "Cisco Umbrella"})
+	add(1, "146.112.61.106", 8443, "", model.StatusIntercepted, model.Interception{Kind: model.InterceptAddrSignature, Product: "Cisco Umbrella"})
 	add(2, "203.0.113.9", 443, "", model.StatusIntercepted, model.Interception{Kind: model.InterceptAnswersEverything})
 	add(1, "2001:db8::55", 443, "b10c", model.StatusIntercepted, model.Interception{Kind: model.InterceptCertSignature, Product: "FortiGuard DNS filter"})
 	rs = append(rs, model.Result{IP: "203.0.113.1", Port: 443, Status: model.StatusOK})
 	want := []string{
-		"111 endpoints at 208.91.112.55 share one certificate that covers none of their names (not assessed: possible DNS block page; it is the FortiGuard DNS filter's)",
+		"111 endpoints at 208.91.112.55 share one certificate that covers none of their names (not assessed: possible DNS block page; the certificate is the FortiGuard DNS filter's block-page certificate)",
 		"40 endpoints at 192.0.2.10:8443 share one certificate that covers none of their names (verdicts kept: the address is inside --scope)",
 		"3 endpoints resolved to 146.112.61.106, a Cisco Umbrella block-page address (not assessed, not probed)",
 		"2 endpoints resolved to 203.0.113.9, which the resolver also gives for names that can't exist (not assessed, not probed)",

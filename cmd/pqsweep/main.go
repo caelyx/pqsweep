@@ -418,6 +418,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		live.Held(grouper.Held() + len(pending))
 	})
 	grouper.Flush() // a run cut short: decide on what came in
+	live.Held(len(pending))
 	if len(pending) > 0 {
 		if interrupted {
 			for _, r := range pending {
@@ -428,12 +429,27 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			// through a grouper of its own, but never asked again.
 			live.Stage(fmt.Sprintf("asking --verify-dns about %s", plural(uint64(len(pending)), "intercepted endpoint")))
 			now, again := verifier.Recheck(runCtx, pending, nameOpts)
-			for _, r := range now {
+			if verifier.GaveUp() {
+				log.Warn("--verify-dns: the second resolver didn't answer several lookups in a row, so it wasn't asked about the rest; they stay intercepted")
+			}
+			live.Held(0)
+			live.Expect(len(now) + len(again) - len(pending))
+			var done []model.Result
+			record := func(r model.Result) {
+				done = append(done, r)
 				write(r)
 			}
-			second := pipeline.NewGrouper(again, inScope, write)
+			for _, r := range now {
+				record(r)
+			}
+			second := pipeline.NewGrouper(again, inScope, record)
 			interrupted = pipeline.Run(runCtx, slices.Values(again), prober, runOpts, second.Add)
 			second.Flush()
+			// Cut short: names whose replacement was never written keep
+			// their intercepted records.
+			for _, r := range pipeline.Leftover(pending, done) {
+				write(r)
+			}
 		}
 	}
 	live.Held(0)

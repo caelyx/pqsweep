@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/caelyx/pqsweep/internal/assess"
 	"github.com/caelyx/pqsweep/internal/discover"
 	"github.com/caelyx/pqsweep/internal/model"
 )
@@ -29,9 +30,22 @@ type Verifier struct {
 	server string // "ip:port"
 	wait   func(context.Context) error
 
-	mu     sync.Mutex
-	cache  map[string]discover.Lookup
-	checks madeUpChecks // from planning, for the same suspect addresses
+	mu       sync.Mutex
+	cache    map[string]discover.Lookup
+	checks   madeUpChecks // from planning, for the same suspect addresses
+	failures int          // lookups in a row that got no answer
+}
+
+// verifyGiveUp is how many lookups in a row may get no answer before the
+// second resolver isn't asked again. Networks that filter DNS often block
+// other resolvers too, and each lookup would wait for its timeout.
+const verifyGiveUp = 3
+
+// GaveUp reports whether the second resolver stopped being asked.
+func (v *Verifier) GaveUp() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.failures >= verifyGiveUp
 }
 
 // NewVerifier asks r, which resolves through server ("ip:port"), at most
@@ -64,19 +78,29 @@ func (v *Verifier) lookup(ctx context.Context, host string) discover.Lookup {
 		return l
 	}
 	var l discover.Lookup
-	if err := v.wait(ctx); err != nil {
-		l = discover.Lookup{Status: model.StatusDNSError, Err: err, Detail: "interrupted"}
-	} else {
+	switch err := v.wait(ctx); {
+	case err != nil:
+		return discover.Lookup{Status: model.StatusDNSError, Err: err, Detail: "interrupted"}
+	case v.failures >= verifyGiveUp:
+		l = discover.Lookup{Status: model.StatusDNSError, Detail: fmt.Sprintf("not asked: it failed %d times in a row", verifyGiveUp)}
+	default:
 		l = v.r.Resolve(ctx, host)
+		if ctx.Err() != nil {
+			return discover.Lookup{Status: model.StatusDNSError, Err: ctx.Err(), Detail: "interrupted"}
+		}
+		if l.Status == model.StatusDNSError {
+			v.failures++
+		} else {
+			v.failures = 0
+		}
 	}
 	v.cache[host] = l
 	return l
 }
 
 // replan asks about a name at planning if its answer was intercepted (a
-// block-page address, or the answer for names that can't exist) or, for
-// a name found by enumeration, is only what made-up names under its
-// domain get. It returns the name's jobs, changed as the answer says.
+// block-page address, or the answer for names that can't exist), and only
+// then. It returns the name's jobs, changed as the answer says.
 func (v *Verifier) replan(ctx context.Context, n *name, l discover.Lookup, js []Job, o NameOptions, checks madeUpChecks) []Job {
 	var suspect []Job
 	why := ""
@@ -88,25 +112,18 @@ func (v *Verifier) replan(ctx context.Context, n *name, l discover.Lookup, js []
 			}
 		}
 	}
-	wildcard := len(suspect) == 0 && !n.asserted && n.domain != "" && checks.onlyWildcard(n.domain, l) && len(checks.wildcard[n.domain]) > 0
-	if wildcard {
-		why = "which names that don't exist under " + n.domain + " get too"
-	}
-	if len(suspect) == 0 && !wildcard {
+	if len(suspect) == 0 {
 		return js
 	}
 	configured := addrStrings(l.Addrs)
 	vl := v.lookup(ctx, n.host)
 	if vl.Status == model.StatusNXDomain {
-		kept := slices.DeleteFunc(slices.Clone(js), func(j Job) bool { return wildcard || j.Base.Status == model.StatusIntercepted })
+		kept := slices.DeleteFunc(slices.Clone(js), func(j Job) bool { return j.Base.Status == model.StatusIntercepted })
 		return append(kept, v.nxdomainJobs(n, configured, why, o, checks)...)
-	}
-	if wildcard {
-		return js // an address: wildcard DNS answers there too, which says nothing new
 	}
 	fresh := v.freshAddrs(vl, suspect, o)
 	if len(fresh) == 0 {
-		return v.leave(js, vl)
+		return v.leave(js, vl, suspect, o)
 	}
 	kept := slices.DeleteFunc(slices.Clone(js), func(j Job) bool { return j.Base.Status == model.StatusIntercepted })
 	moved := nameJobs(n, discover.Lookup{Addrs: fresh, Canonical: vl.Canonical, Resolver: v.name()}, o, checks)
@@ -123,24 +140,40 @@ func (v *Verifier) freshAddrs(vl discover.Lookup, suspect []Job, o NameOptions) 
 	if vl.Status != "" {
 		return nil
 	}
-	var families []bool // is4 of each intercepted address
-	var seen []netip.Addr
-	for _, j := range suspect {
-		seen = append(seen, j.Endpoint.IP)
-		families = append(families, j.Endpoint.IP.Is4())
-	}
 	var fresh []netip.Addr
 	for _, a := range vl.Addrs {
-		if !slices.Contains(seen, a) && v.checks.interception(a, o.Scope) == nil && slices.Contains(families, a.Is4()) {
+		if v.unusable(a, suspect, o) == "" {
 			fresh = append(fresh, a)
 		}
 	}
 	return discover.Select(fresh, o.AllIPs)
 }
 
+// unusable says why a, from the second resolver, can't replace the
+// suspect answer; "" if it can.
+func (v *Verifier) unusable(a netip.Addr, suspect []Job, o NameOptions) string {
+	sameFamily := false
+	for _, j := range suspect {
+		if j.Endpoint.IP == a {
+			return "the same answer"
+		}
+		sameFamily = sameFamily || j.Endpoint.IP.Is4() == a.Is4()
+	}
+	if ic := v.checks.interception(a, o.Scope); ic != nil {
+		if ic.Kind == model.InterceptAddrSignature {
+			return assess.Article(ic.Product) + " " + ic.Product + " block-page address"
+		}
+		return "the configured resolver's answer for names that can't exist"
+	}
+	if !sameFamily {
+		return "only another address family"
+	}
+	return ""
+}
+
 // leave notes on intercepted jobs what the second resolver said.
-func (v *Verifier) leave(js []Job, vl discover.Lookup) []Job {
-	note := v.verdict(vl)
+func (v *Verifier) leave(js []Job, vl discover.Lookup, suspect []Job, o NameOptions) []Job {
+	note := v.verdict(vl, suspect, o)
 	out := slices.Clone(js)
 	for i, j := range out {
 		if j.Base.Status == model.StatusIntercepted && j.Base.Interception != nil {
@@ -153,14 +186,54 @@ func (v *Verifier) leave(js []Job, vl discover.Lookup) []Job {
 }
 
 // verdict says why the second resolver's answer leaves a name intercepted.
-func (v *Verifier) verdict(vl discover.Lookup) string {
+func (v *Verifier) verdict(vl discover.Lookup, suspect []Job, o NameOptions) string {
 	switch {
 	case vl.Status == model.StatusDNSError && vl.Detail != "":
 		return v.server + " gave no answer (" + vl.Detail + ")"
 	case vl.Status != "" || len(vl.Addrs) == 0:
 		return v.server + " gave no answer"
 	}
-	return v.server + " gave the same answer"
+	var parts []string
+	same := true
+	for _, a := range vl.Addrs {
+		why := v.unusable(a, suspect, o)
+		same = same && why == "the same answer"
+		parts = append(parts, a.String()+" ("+why+")")
+	}
+	if same {
+		return v.server + " gave the same answer"
+	}
+	return v.server + " answered " + strings.Join(parts, ", ") + ", so it wasn't probed"
+}
+
+// Leftover is the records of pending, the intercepted records Recheck was
+// given, whose name and port got no record in done: the run was cut short
+// before their replacement was written. They are written as they were, so
+// no name drops out of the results.
+func Leftover(pending, done []model.Result) []model.Result {
+	type key struct {
+		host string
+		port int
+	}
+	got := map[key]bool{}
+	for _, r := range done {
+		if r.FQDN != nil {
+			got[key{*r.FQDN, r.Port}] = true
+		}
+	}
+	var out []model.Result
+	for _, r := range pending {
+		if r.FQDN == nil || got[key{*r.FQDN, r.Port}] {
+			continue
+		}
+		if r.Interception != nil && r.Interception.VerifyDNS == "" {
+			ic := *r.Interception
+			ic.VerifyDNS = "interrupted before its answer was used"
+			r = intercept(r, ic)
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 func (v *Verifier) nxdomainJobs(n *name, configured []string, why string, o NameOptions, checks madeUpChecks) []Job {
@@ -224,7 +297,7 @@ func (v *Verifier) Recheck(ctx context.Context, rs []model.Result, o NameOptions
 			jobs = append(jobs, moved...)
 			continue
 		}
-		note := v.verdict(vl)
+		note := v.verdict(vl, suspect, o)
 		for _, r := range recs {
 			ic := *r.Interception
 			ic.VerifyDNS = note

@@ -234,9 +234,28 @@ func TestFlushDecidesOnTheEvidenceSoFar(t *testing.T) {
 	if len(out) != 11 || out[0].Status != model.StatusIntercepted || out[0].Interception.Names != 11 {
 		t.Fatalf("got %d records, first %s %+v", len(out), out[0].Status, out[0].Interception)
 	}
+	// Too few in to decide: they are never written with the block page's
+	// verdict, nor called intercepted on evidence that isn't there.
 	out = group(t, ss, noScope(t), 5)
-	if len(out) != 5 || out[0].Status != model.StatusOK {
-		t.Fatalf("got %d records, first %s", len(out), out[0].Status)
+	if len(out) != 5 {
+		t.Fatalf("got %d records", len(out))
+	}
+	for _, r := range out {
+		if r.Status != model.StatusError || r.Assessment.Tier != model.TierNotAssessed || r.Error == nil || !strings.Contains(*r.Error, "interrupted") {
+			t.Fatalf("got %s %s %v", r.Status, r.Assessment.Tier, r.Error)
+		}
+	}
+}
+
+// A certificate that covered some name at the address isn't a block page's,
+// so its records keep their verdicts even when the run is cut short.
+func TestFlushKeepsVerdictsForACoveringCertificate(t *testing.T) {
+	ss := names(111, "n", "203.0.113.9", "shared.example", "s", model.No)
+	ss[0].covers = model.Yes
+	for _, r := range group(t, ss, noScope(t), 5) {
+		if r.Status != model.StatusOK {
+			t.Fatalf("%s: %s", *r.SNI, r.Status)
+		}
 	}
 }
 

@@ -189,12 +189,12 @@ func interceptionDetail(r model.Result) string {
 	case model.InterceptSharedCert:
 		s = fmt.Sprintf("%d names at this address got one certificate%s that covers none of them; the DNS answer is probably a filter's, not the name's", ic.Names, cert)
 		if ic.Product != "" {
-			s += " · the certificate is the " + ic.Product + "'s block page"
+			s += " · the certificate is the " + ic.Product + "'s block-page certificate"
 		}
 	case model.InterceptCertSignature:
-		s = "the certificate served" + cert + " is the " + ic.Product + "'s block page, and doesn't cover this name; the DNS answer is a filter's, not the name's"
+		s = "the certificate served" + cert + " is the " + ic.Product + "'s block-page certificate, and doesn't cover this name; the DNS answer is a filter's, not the name's"
 	case model.InterceptAddrSignature:
-		s = "the DNS answer, " + r.IP + ", is " + article(ic.Product) + " " + ic.Product + " block-page address, so it wasn't probed; the answer is a filter's, not the name's"
+		s = "the DNS answer, " + r.IP + ", is " + Article(ic.Product) + " " + ic.Product + " block-page address, so it wasn't probed; the answer is a filter's, not the name's"
 	case model.InterceptAnswersEverything:
 		s = "the resolver also gave this answer, " + r.IP + ", for a made-up name that can't exist, so it wasn't probed; the answer is probably the resolver's, not the name's"
 	}
@@ -209,7 +209,8 @@ func interceptionDetail(r model.Result) string {
 // terminal.
 func strconvQuote(s string) string { return `"` + s + `"` }
 
-func article(word string) string {
+// Article is "a" or "an" for word, which is a product name.
+func Article(word string) string {
 	if word != "" && strings.ContainsRune("AEIOU", rune(word[0])) {
 		return "an"
 	}
@@ -237,6 +238,9 @@ func InterceptionSummary(rs []model.Result) []string {
 			continue
 		}
 		k := key{ic.Kind, r.IP, r.Port, r.CertFingerprint(), ic.Product, r.Status != model.StatusIntercepted}
+		if ic.Kind == model.InterceptAddrSignature || ic.Kind == model.InterceptAnswersEverything {
+			k.port = 0 // the DNS answer, whatever the port: their lines name no port
+		}
 		if counts[k] == 0 {
 			order = append(order, k)
 		}
@@ -266,7 +270,7 @@ func InterceptionSummary(rs []model.Result) []string {
 			case k.kept:
 				s += " (verdicts kept: the address is inside --scope)"
 			case k.product != "":
-				s += " (not assessed: possible DNS block page; it is the " + k.product + "'s)"
+				s += " (not assessed: possible DNS block page; the certificate is the " + k.product + "'s block-page certificate)"
 			default:
 				s += " (not assessed: possible DNS block page)"
 			}
@@ -277,7 +281,7 @@ func InterceptionSummary(rs []model.Result) []string {
 			}
 			s = fmt.Sprintf("%s at %s %s served the %s's block page (not assessed)", endpoints, at, was, k.product)
 		case model.InterceptAddrSignature:
-			s = fmt.Sprintf("%s resolved to %s, %s %s block-page address (not assessed, not probed)", endpoints, k.ip, article(k.product), k.product)
+			s = fmt.Sprintf("%s resolved to %s, %s %s block-page address (not assessed, not probed)", endpoints, k.ip, Article(k.product), k.product)
 		case model.InterceptAnswersEverything:
 			s = fmt.Sprintf("%s resolved to %s, which the resolver also gives for names that can't exist (not assessed, not probed)", endpoints, k.ip)
 		}

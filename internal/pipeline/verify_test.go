@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -66,21 +68,16 @@ func TestVerifyDNSAtPlanning(t *testing.T) {
 }
 
 // A name enumerated under a domain whose made-up names resolve, found
-// only at that answer, is asked about too. NXDOMAIN there says the name
-// doesn't exist; an address says nothing new (wildcard DNS answers there
-// too), and the name is probed as planned.
-func TestVerifyDNSForNamesAtAWildcardAnswer(t *testing.T) {
+// only at that answer, isn't intercepted, so it isn't sent to the second
+// resolver: only flagged names are. It is probed as planned.
+func TestVerifyDNSLeavesNamesAtAWildcardAnswer(t *testing.T) {
 	res := fakeResolver{
 		"example.com":         lookup("192.0.2.20"),
 		"nxcheck.example.com": lookup("192.0.2.9"),
 		"ghost.example.com":   lookup("192.0.2.9"),
-		"wild.example.com":    lookup("192.0.2.9"),
 	}
-	enum := sourcedEnumerator{"example.com": {
-		{Host: "ghost.example.com", Source: model.SourceSubfinder},
-		{Host: "wild.example.com", Source: model.SourceSubfinder},
-	}}
-	v, asked, _ := newTestVerifier(fakeResolver{"wild.example.com": lookup("192.0.2.99")})
+	enum := sourcedEnumerator{"example.com": {{Host: "ghost.example.com", Source: model.SourceSubfinder}}}
+	v, asked, _ := newTestVerifier(fakeResolver{})
 	jobs, err := PlanNames(context.Background(), targets(t, "example.com"), NameOptions{
 		Resolver: res, Enumerator: enum, Ports: []uint16{443}, Scope: scopeOf(t, "192.0.2.0/24"), MadeUpLabel: madeUp, Verify: v,
 	})
@@ -88,15 +85,84 @@ func TestVerifyDNSForNamesAtAWildcardAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := byKey(t, jobs)
-	if g := m["ghost.example.com  443"].Base; g.Status != model.StatusNXDomain ||
-		!strings.Contains(*g.Error, "the configured resolver answered 192.0.2.9 (which names that don't exist under example.com get too)") {
-		t.Errorf("ghost: %v %+v", keys(m), g)
+	if g, ok := m["ghost.example.com 192.0.2.9 443"]; !ok || g.Base.Status != "" {
+		t.Errorf("ghost: %v %+v", keys(m), g.Base)
 	}
-	if w := m["wild.example.com 192.0.2.9 443"].Base; w.Status != "" || w.DNS != nil {
-		t.Errorf("wild: %+v", w)
+	if len(asked.asked) != 0 {
+		t.Errorf("asked %v; no name was flagged", asked.asked)
 	}
-	if asked.asked["example.com"] != 0 {
-		t.Errorf("asked %v; the apex isn't at the wildcard answer", asked.asked)
+}
+
+// When the second resolver's answer can't replace the suspect one, the
+// note says what it answered, not that it was the same.
+func TestVerifyDNSSaysWhatItAnswered(t *testing.T) {
+	v, _, _ := newTestVerifier(fakeResolver{
+		"umbrella.example.org": lookup("146.112.61.106"),
+		"v6.example.org":       lookup("2001:db8::6"),
+		"same.example.org":     lookup("203.0.113.66"),
+		"mixed.example.org":    lookup("203.0.113.66", "146.112.61.106"),
+	})
+	var in []model.Result
+	for _, n := range []string{"umbrella.example.org", "v6.example.org", "same.example.org", "mixed.example.org"} {
+		r := servedResult(served{n, "203.0.113.66", "Portal", "p", model.No})
+		in = append(in, intercept(r, model.Interception{Kind: model.InterceptSharedCert, Names: 12}))
+	}
+	now, jobs := v.Recheck(context.Background(), in, NameOptions{Scope: scopeOf(t, "10.0.0.0/8")})
+	if len(jobs) != 0 || len(now) != 4 {
+		t.Fatalf("%d now, %d jobs", len(now), len(jobs))
+	}
+	want := map[string]string{
+		"umbrella.example.org": verifyServer + " answered 146.112.61.106 (a Cisco Umbrella block-page address), so it wasn't probed",
+		"v6.example.org":       verifyServer + " answered 2001:db8::6 (only another address family), so it wasn't probed",
+		"same.example.org":     verifyServer + " gave the same answer",
+		"mixed.example.org":    verifyServer + " answered 203.0.113.66 (the same answer), 146.112.61.106 (a Cisco Umbrella block-page address), so it wasn't probed",
+	}
+	for _, r := range now {
+		if got := r.Interception.VerifyDNS; got != want[*r.FQDN] {
+			t.Errorf("%s: %q\n want %q", *r.FQDN, got, want[*r.FQDN])
+		}
+	}
+}
+
+// A second resolver that doesn't answer isn't asked about every name in
+// turn, each waiting for its timeout: after 3 failures in a row it isn't
+// asked again, and the names stay intercepted, saying so.
+func TestVerifyDNSStopsAskingAfterFailures(t *testing.T) {
+	failing := fakeResolver{}
+	var in []model.Result
+	for i := range 6 {
+		n := fmt.Sprintf("n%d.example.org", i)
+		failing[n] = discover.Lookup{Status: model.StatusDNSError, Err: errors.New("i/o timeout"), Detail: "timeout"}
+		r := servedResult(served{n, "203.0.113.66", "Portal", "p", model.No})
+		in = append(in, intercept(r, model.Interception{Kind: model.InterceptSharedCert, Names: 12}))
+	}
+	v, asked, _ := newTestVerifier(failing)
+	now, _ := v.Recheck(context.Background(), in, NameOptions{})
+	if len(asked.asked) != 3 || !v.GaveUp() {
+		t.Errorf("asked %v, gave up %v", asked.asked, v.GaveUp())
+	}
+	last := now[len(now)-1]
+	if last.Status != model.StatusIntercepted || !strings.Contains(last.Interception.VerifyDNS, "not asked: it failed 3 times in a row") {
+		t.Errorf("last: %s %q", last.Status, last.Interception.VerifyDNS)
+	}
+}
+
+// Records whose replacement was never written (the run was cut short) are
+// written as they were, so no name drops out of the results.
+func TestLeftoverKeepsNamesTheSecondRunDidntReach(t *testing.T) {
+	rec := func(n string, port int) model.Result {
+		r := servedResult(served{n, "203.0.113.66", "Portal", "p", model.No})
+		r.Port = port
+		return intercept(r, model.Interception{Kind: model.InterceptSharedCert, Names: 12})
+	}
+	pending := []model.Result{rec("a.example.org", 443), rec("a.example.org", 8443), rec("b.example.org", 443)}
+	done := []model.Result{servedResult(served{"a.example.org", "198.51.100.1", "a.example.org", "a", model.Yes})}
+	got := Leftover(pending, done)
+	if len(got) != 2 || *got[0].FQDN != "a.example.org" || got[0].Port != 8443 || *got[1].FQDN != "b.example.org" {
+		t.Fatalf("got %+v", got)
+	}
+	if got[1].Status != model.StatusIntercepted || !strings.Contains(got[1].Interception.VerifyDNS, "interrupted") {
+		t.Errorf("got %s %q", got[1].Status, got[1].Interception.VerifyDNS)
 	}
 }
 
