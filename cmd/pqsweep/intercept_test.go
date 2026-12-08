@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -114,6 +115,24 @@ func TestAllInterceptedExitsNothingAssessed(t *testing.T) {
 	}
 }
 
+// --fail-on intercepted is met even when every endpoint was intercepted: a
+// met condition (2) takes precedence over nothing assessed (4).
+func TestAllInterceptedWithFailOnInterceptedExitsFailOn(t *testing.T) {
+	addr := certServer(t, "Portal", nil)
+	port := strings.Split(addr, ":")[1]
+	zone, names := filteredNames(t, pipeline.SuspectGroupMin)
+	dns := fakedns.Start(t, zone)
+	resolvers := writeFile(t, "resolvers.txt", dns.Addr+"\n", 0o600)
+	o := invoke(t, invocation{args: append([]string{"--resolvers", resolvers, "-p", port, "--fail-on", "intercepted"}, names...)})
+	if o.code != exitFailOn {
+		t.Fatalf("exit %d, want %d; stderr %s", o.code, exitFailOn, o.stderr)
+	}
+	// It still says nothing could be assessed.
+	if !strings.Contains(o.stderr, "no endpoint could be assessed") {
+		t.Errorf("stderr %q", o.stderr)
+	}
+}
+
 // The same group at an address inside --scope keeps its verdicts, with the
 // note.
 func TestSuspectGroupInsideScopeEndToEnd(t *testing.T) {
@@ -154,7 +173,7 @@ func TestResolverThatAnswersEverythingEndToEnd(t *testing.T) {
 }
 
 // certServerAt is certServer on a chosen address.
-func certServerAt(t *testing.T, addr, cn string, sans []string) {
+func certServerAt(t *testing.T, addr, cn string, sans []string) error {
 	t.Helper()
 	k, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	tpl := &x509.Certificate{SerialNumber: big.NewInt(9), Subject: pkix.Name{CommonName: cn}, DNSNames: sans,
@@ -162,7 +181,7 @@ func certServerAt(t *testing.T, addr, cn string, sans []string) {
 	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, k)
 	ln, err := tls.Listen("tcp", addr, &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: k}}})
 	if err != nil {
-		t.Skipf("can't listen on %s: %v", addr, err)
+		return err
 	}
 	t.Cleanup(func() { ln.Close() })
 	go func() {
@@ -174,6 +193,37 @@ func certServerAt(t *testing.T, addr, cn string, sans []string) {
 			go func() { defer c.Close(); c.(*tls.Conn).Handshake(); io.Copy(io.Discard, c) }()
 		}
 	}()
+	return nil
+}
+
+// certServerElsewhere is certServer on the given port of an IPv4 address
+// of this machine other than 127.0.0.1, which it returns: 127.0.0.2 where
+// the loopback interface has it (Linux), or else another interface's
+// address (macOS's lo0 has only 127.0.0.1). With none, the test is
+// skipped, except in CI, where it fails.
+func certServerElsewhere(t *testing.T, port, cn string, sans []string) string {
+	t.Helper()
+	candidates := []string{"127.0.0.2"}
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && !n.IP.IsLoopback() && !n.IP.IsLinkLocalUnicast() {
+				candidates = append(candidates, n.IP.String())
+			}
+		}
+	}
+	var errs []string
+	for _, ip := range candidates {
+		err := certServerAt(t, net.JoinHostPort(ip, port), cn, sans)
+		if err == nil {
+			return ip
+		}
+		errs = append(errs, err.Error())
+	}
+	if os.Getenv("CI") != "" {
+		t.Fatalf("no IPv4 address other than 127.0.0.1 to listen on: %s", strings.Join(errs, "; "))
+	}
+	t.Skipf("no IPv4 address other than 127.0.0.1 to listen on: %s", strings.Join(errs, "; "))
+	return ""
 }
 
 // --verify-dns with a clean resolver: names it says don't exist are
@@ -182,13 +232,12 @@ func TestVerifyDNSEndToEnd(t *testing.T) {
 	addr := certServer(t, "Portal", nil)
 	port := strings.Split(addr, ":")[1]
 	zone, names := filteredNames(t, 25)
+	real := names[20:]
+	elsewhere := certServerElsewhere(t, port, "real", real)
 	clean := fakedns.Zone{}
-	var real []string
-	for _, n := range names[20:] {
-		clean[n] = fakedns.Records{A: []string{"127.0.0.2"}}
-		real = append(real, n)
+	for _, n := range real {
+		clean[n] = fakedns.Records{A: []string{elsewhere}}
 	}
-	certServerAt(t, "127.0.0.2:"+port, "real", real)
 	dns, verify := fakedns.Start(t, zone), fakedns.Start(t, clean)
 	resolvers := writeFile(t, "resolvers.txt", dns.Addr+"\n", 0o600)
 
@@ -204,7 +253,7 @@ func TestVerifyDNSEndToEnd(t *testing.T) {
 			t.Fatalf("%s: dns %+v", name, r.DNS)
 		}
 		if slices.Contains(real, name) {
-			if r.Status != model.StatusOK || r.IP != "127.0.0.2" || r.Assessment.Tier != model.TierGood ||
+			if r.Status != model.StatusOK || r.IP != elsewhere || r.Assessment.Tier != model.TierGood ||
 				!strings.Contains(r.Assessment.Reason, "address from "+verify.Addr+" via --verify-dns (the configured resolver answered 127.0.0.1)") {
 				t.Errorf("%s: %s at %s, %s %q", name, r.Status, r.IP, r.Assessment.Tier, r.Assessment.Reason)
 			}
@@ -213,6 +262,61 @@ func TestVerifyDNSEndToEnd(t *testing.T) {
 		if r.Status != model.StatusNXDomain || r.IP != "" ||
 			r.Assessment.Reason != "NXDOMAIN: the configured resolver answered 127.0.0.1 (probably a block page); --verify-dns "+verify.Addr+" says no such host" {
 			t.Errorf("%s: %s %q", name, r.Status, r.Assessment.Reason)
+		}
+	}
+}
+
+// The probes after --verify-dns count towards --max-hosts too. A name
+// whose new answer doesn't fit in what the first round left is not probed:
+// it stays intercepted, says why, and the run still finishes.
+func TestVerifyDNSSecondRoundKeepsToMaxHosts(t *testing.T) {
+	addr := certServer(t, "Portal", nil)
+	port := strings.Split(addr, ":")[1]
+	zone, names := filteredNames(t, pipeline.SuspectGroupMin)
+	moved := names[:2] // each answered 127.0.0.2 by the second resolver; the rest don't exist there
+	clean := fakedns.Zone{}
+	for _, n := range moved {
+		clean[n] = fakedns.Records{A: []string{"127.0.0.2"}}
+	}
+	dns, verify := fakedns.Start(t, zone), fakedns.Start(t, clean)
+	resolvers := writeFile(t, "resolvers.txt", dns.Addr+"\n", 0o600)
+	args := []string{"--resolvers", resolvers, "--verify-dns", verify.Addr, "-p", port}
+
+	// The first round is 10 endpoints, so --max-hosts 11 leaves room for
+	// one of the two names.
+	o := invoke(t, invocation{args: append(append([]string{"--max-hosts", "11"}, args...), names...)})
+	if o.code != exitNothingAssessed {
+		t.Fatalf("exit %d; stderr %s", o.code, o.stderr)
+	}
+	rs := records(t, o.stdout)
+	if len(rs) != len(names) || strings.Count(strings.TrimSpace(o.stdout), "\n")+1 != len(names) {
+		t.Fatalf("%d records, want %d (each name once):\n%s", len(rs), len(names), o.stdout)
+	}
+	probed, kept := 0, 0
+	for _, n := range moved {
+		switch r := rs[n]; {
+		case r.IP == "127.0.0.2" && r.Status != model.StatusIntercepted:
+			probed++
+		case r.Status == model.StatusIntercepted && r.IP == "127.0.0.1" &&
+			strings.Contains(r.Assessment.Reason, "--verify-dns: "+verify.Addr+" answered 127.0.0.2, not probed: over --max-hosts 11"):
+			kept++
+		default:
+			t.Errorf("%s: %s at %s, %q", n, r.Status, r.IP, r.Assessment.Reason)
+		}
+	}
+	if probed != 1 || kept != 1 {
+		t.Errorf("%d names probed at their new address and %d kept intercepted, want 1 and 1", probed, kept)
+	}
+	if !strings.Contains(o.stderr, "--verify-dns: 1 name left intercepted, because probing the second resolver's answer would go over --max-hosts 11") {
+		t.Errorf("stderr lacks the warning:\n%s", o.stderr)
+	}
+
+	// --force lifts the limit for the second round as for the first.
+	o = invoke(t, invocation{args: append(append([]string{"--max-hosts", "10", "--force"}, args...), names...)})
+	rs = records(t, o.stdout)
+	for _, n := range moved {
+		if r := rs[n]; r.IP != "127.0.0.2" || r.Status == model.StatusIntercepted {
+			t.Errorf("--force: %s: %s at %s, %q", n, r.Status, r.IP, r.Assessment.Reason)
 		}
 	}
 }

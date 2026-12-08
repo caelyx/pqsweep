@@ -145,6 +145,19 @@ func TestReadmeInstallNamesTheSupportedPlatforms(t *testing.T) {
 	}
 }
 
+// A release binary prints its version as a 'go install ...@v0.2.0' build
+// does, with the tag's leading v: goreleaser's .Version drops it, .Tag
+// keeps it.
+func TestReleaseVersionIsTheTag(t *testing.T) {
+	release, err := os.ReadFile("../../.goreleaser.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`-X main\.version=\{\{ \.Tag \}\}`).Match(release) {
+		t.Error(".goreleaser.yaml doesn't set main.version to {{ .Tag }}")
+	}
+}
+
 // jsonFieldPaths lists the JSON keys a value of type t is written with, as
 // dotted paths, in struct order. It follows nested structs and pointers to
 // them; a map's keys are data, not schema, so a map is one field.

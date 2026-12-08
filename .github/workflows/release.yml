@@ -10,21 +10,14 @@ permissions:
 
 jobs:
   verify:
-    name: Lint, test and vulnerability check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-      - name: Lint (gofmt, go vet, staticcheck)
-        run: make lint
-      - name: Test (loopback fixtures only; live tests never run here)
-        run: go test -race ./...
-      - name: govulncheck (pinned in the Makefile)
-        run: make vuln
+    # Exactly the CI jobs (ci.yml): lint and test on Linux and macOS with
+    # the race detector and the openssl/LibreSSL integration tests
+    # required, govulncheck, and a snapshot release build. A tag pushed
+    # on a commit CI never saw is checked as thoroughly as main.
+    name: CI
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
 
   release:
     name: Build and publish

@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The release workflow runs these same jobs on the tagged commit before
+  # it publishes anything.
+  workflow_call:
 
 # Every job only reads the repository. Actions are pinned to full commit
 # SHAs; Dependabot (.github/dependabot.yml) proposes the updates.

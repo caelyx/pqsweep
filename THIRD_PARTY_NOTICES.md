@@ -10,8 +10,8 @@ A test (`cmd/pqsweep/notices_test.go`) fails if a module linked into
 `pqsweep` isn't named here or if its licence file isn't reproduced word for
 word.
 
-The optional external tools subfinder, dnsx and naabu are run as separate
-programs and aren't distributed with `pqsweep`.
+The optional external tools subfinder, dnsx, naabu and (with `--openssl`)
+openssl are run as separate programs and aren't distributed with `pqsweep`.
 
 ## Go standard library and golang.org/x modules
 
