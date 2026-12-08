@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -89,6 +91,26 @@ func lookTool(path, name, hint string) (string, error) {
 		return "", notInstalledError{fmt.Sprintf("%s isn't installed or isn't on PATH; %s", name, hint)}
 	}
 	return bin, nil
+}
+
+// tempList writes lines to a new temporary file, readable only by the
+// user, and returns its absolute path; the caller removes it. A tool given
+// this path can only read it as the file it is.
+func tempList(pattern string, lines []string) (string, error) {
+	f, err := os.CreateTemp("", pattern)
+	if err != nil {
+		return "", err
+	}
+	w := bufio.NewWriter(f)
+	for _, l := range lines {
+		w.WriteString(l + "\n")
+	}
+	path, aerr := filepath.Abs(f.Name())
+	if err := errors.Join(w.Flush(), f.Close(), aerr); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return path, nil
 }
 
 // noUpdateCheck is passed to every tool on every run: without it each
