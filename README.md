@@ -164,6 +164,7 @@ It's written only to standard error on a terminal. It's off with `--no-progress`
 ### Table
 
 - Two columns, HOST and RESULT, sorted best first. RESULT is the verdict, then the reason. `--sort worst` puts UPGRADE first.
+- Within each verdict, names come before addresses. Names are sorted label by label from the right, so they group by top-level domain and then by domain, and a domain comes before its subdomains: `d.c.b.a.com`, `a.b.c.d.com`, `a.a.a.a.edu`. Addresses are sorted numerically (`10.24.0.1` before `10.123.0.1`), IPv4 before IPv6. The CSV uses the same order.
 - Colour follows `--colour auto|always|never` (`--color` works too) and respects `NO_COLOR` and `TERM=dumb`.
 - On a terminal the table fits the window: a reason too long for it ends in `…`, and a note says so. The CSV and JSON Lines always have the full text, and so does the table when it is piped or redirected.
 - Piped output gets JSON Lines, so to page the table use `pqsweep … --format table --colour always | less -R`.
