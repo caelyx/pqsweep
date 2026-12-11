@@ -46,14 +46,8 @@ func TestADomainSortsBeforeItsSubdomains(t *testing.T) {
 	}
 }
 
-func TestATrailingDotDoesNotChangeANamesPlace(t *testing.T) {
-	got := hostOrder("b.example.com.", "a.example.com", "c.example.com")
-	want := []string{"a.example.com", "b.example.com.", "c.example.com"}
-	if !slices.Equal(got, want) {
-		t.Errorf("order = %v, want %v", got, want)
-	}
-}
-
+// Addresses were already compared numerically before names were sorted by
+// label; this keeps it that way.
 func TestAddressesSortNumericallyAfterNames(t *testing.T) {
 	got := hostOrder("10.123.0.1", "2001:db8::10", "10.24.0.1", "www.example.com", "9.255.255.255", "2001:db8::9")
 	want := []string{"www.example.com", "9.255.255.255", "10.24.0.1", "10.123.0.1", "2001:db8::9", "2001:db8::10"}

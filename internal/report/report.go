@@ -103,7 +103,7 @@ func compareHosts(a, b model.Result) int {
 	na, nb := fqdn(a), fqdn(b)
 	switch {
 	case na != "" && nb != "":
-		return cmp.Or(compareNames(na, nb), strings.Compare(na, nb))
+		return compareNames(na, nb)
 	case na != "":
 		return -1
 	case nb != "":
@@ -115,16 +115,11 @@ func compareHosts(a, b model.Result) int {
 // compareNames compares DNS names label by label from the right, so names
 // group by top-level domain, then by domain, and a domain comes before its
 // subdomains: d.c.b.a.com < a.b.c.d.com < a.a.a.a.edu, and
-// example.com < www.example.com. A trailing dot is ignored.
+// example.com < www.example.com. This is DNSSEC's canonical name order
+// (RFC 4034, section 6.1). Names arrive normalised by target.Parse:
+// lower-case A-labels with no trailing dot and no empty labels.
 func compareNames(a, b string) int {
-	a, b = strings.TrimSuffix(a, "."), strings.TrimSuffix(b, ".")
-	for a != "" || b != "" {
-		if a == "" {
-			return -1
-		}
-		if b == "" {
-			return 1
-		}
+	for a != "" && b != "" {
 		var la, lb string
 		a, la = cutLastLabel(a)
 		b, lb = cutLastLabel(b)
@@ -132,7 +127,9 @@ func compareNames(a, b string) int {
 			return c
 		}
 	}
-	return 0
+	// All labels compared so far are equal: the name with labels left over
+	// is the subdomain, and sorts after.
+	return cmp.Compare(len(a), len(b))
 }
 
 // cutLastLabel splits a name into everything before its last label and
