@@ -77,7 +77,7 @@ The CSV and JSON Lines also record the factual classification behind each verdic
 ## Quick start
 
 ```sh
-go install github.com/caelyx/pqsweep/cmd/pqsweep@latest   # needs Go 1.27.4 or later
+go install github.com/caelyx/pqsweep/cmd/pqsweep@latest   # needs Go 1.27.5 or later
 
 pqsweep www.example.com                       # one host, readable table
 pqsweep 203.0.113.0/24 -p 443,8443            # a subnet on two ports
