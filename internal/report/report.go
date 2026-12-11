@@ -73,8 +73,8 @@ func ParseOrder(s string) (Order, error) {
 	return 0, fmt.Errorf("--sort: unknown order %q (want best or worst)", s)
 }
 
-// sortResults orders by tier, then host (names before addresses, addresses
-// numerically), then port, then IP.
+// sortResults orders by tier, then host (names before addresses, names
+// label by label from the right, addresses numerically), then port, then IP.
 func sortResults(rs []model.Result, o Order) {
 	tierKey := func(r model.Result) int {
 		if o == OrderWorst && r.Assessment.Tier != model.TierNotAssessed {
@@ -103,13 +103,43 @@ func compareHosts(a, b model.Result) int {
 	na, nb := fqdn(a), fqdn(b)
 	switch {
 	case na != "" && nb != "":
-		return strings.Compare(na, nb)
+		return compareNames(na, nb)
 	case na != "":
 		return -1
 	case nb != "":
 		return 1
 	}
 	return compareIPs(a.IP, b.IP)
+}
+
+// compareNames compares DNS names label by label from the right, so names
+// group by top-level domain, then by domain, and a domain comes before its
+// subdomains: d.c.b.a.com < a.b.c.d.com < a.a.a.a.edu, and
+// example.com < www.example.com. This is DNSSEC's canonical name order
+// (RFC 4034, section 6.1). Names arrive normalised by target.Parse:
+// lower-case A-labels with no trailing dot and no empty labels.
+func compareNames(a, b string) int {
+	for a != "" && b != "" {
+		var la, lb string
+		a, la = cutLastLabel(a)
+		b, lb = cutLastLabel(b)
+		if c := strings.Compare(la, lb); c != 0 {
+			return c
+		}
+	}
+	// All labels compared so far are equal: the name with labels left over
+	// is the subdomain, and sorts after.
+	return cmp.Compare(len(a), len(b))
+}
+
+// cutLastLabel splits a name into everything before its last label and
+// that label.
+func cutLastLabel(name string) (rest, label string) {
+	i := strings.LastIndexByte(name, '.')
+	if i < 0 {
+		return "", name
+	}
+	return name[:i], name[i+1:]
 }
 
 func compareIPs(a, b string) int {

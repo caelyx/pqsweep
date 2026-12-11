@@ -77,7 +77,7 @@ The CSV and JSON Lines also record the factual classification behind each verdic
 ## Quick start
 
 ```sh
-go install github.com/caelyx/pqsweep/cmd/pqsweep@latest   # needs Go 1.27.4 or later
+go install github.com/caelyx/pqsweep/cmd/pqsweep@latest   # needs Go 1.27.5 or later
 
 pqsweep www.example.com                       # one host, readable table
 pqsweep 203.0.113.0/24 -p 443,8443            # a subnet on two ports
@@ -164,6 +164,7 @@ It's written only to standard error on a terminal. It's off with `--no-progress`
 ### Table
 
 - Two columns, HOST and RESULT, sorted best first. RESULT is the verdict, then the reason. `--sort worst` puts UPGRADE first.
+- Within each verdict, names come before addresses. Names are sorted by their last label, then the one before it, and so on: `d.c.b.a.com`, `a.b.c.d.com`, `a.a.a.a.edu`, and `example.com` before `www.example.com`. Addresses are sorted numerically (`10.24.0.1` before `10.123.0.1`), IPv4 before IPv6. The CSV uses the same order.
 - Colour follows `--colour auto|always|never` (`--color` works too) and respects `NO_COLOR` and `TERM=dumb`.
 - On a terminal the table fits the window: a reason too long for it ends in `…`, and a note says so. The CSV and JSON Lines always have the full text, and so does the table when it is piped or redirected.
 - Piped output gets JSON Lines, so to page the table use `pqsweep … --format table --colour always | less -R`.
